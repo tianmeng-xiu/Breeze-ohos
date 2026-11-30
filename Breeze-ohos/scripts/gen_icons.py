@@ -8,26 +8,28 @@ Breeze HarmonyOS 图标生成脚本（可复跑）。
 依赖：Python 3 + Pillow（pip install pillow）
 用法：python scripts/gen_icons.py
 
-应用图标图形（2026-11-30 起）
-    来自 scripts/icon_src/glyph_white_512.png —— 白色透明底前景，由
-    scripts/icon_src/book-cover.orig.svg 经 Edge headless 光栅 + 亮度转 alpha +
-    按长边占比居中缩放得到。
-    该图形 = Game-icons.net 的 `book-cover`，作者 **Lorc**（lorcblog.blogspot.com），
-    **CC BY 3.0**（creativecommons.org/licenses/by/3.0/）。
-    ★ 归属取证（2026-11-30 实测，别照抄任何会话的二手结论）：game-icons.net 上
-      `book-cover` 有**两枚同名不同作者**的图形 = Lorc 与 Delapouite，而 Iconify 的
-      collections 接口只给**集合级**许可、不给作者。定作者用的是像素判据：三枚 svg
-      各强制 fill=#fff 后 Edge headless 光栅 256px —— 入库件与 **Lorc** 逐字节相同
-      （12,826 B / sha 前缀 66D20455），与 Delapouite 不同（7,728 B / 2F1DAAF0）。
-      与 Lorc 原站那份字节级不同只因 Iconify 重排了路径命令（d 段 291 个数值 vs
-      Lorc 原站 297 个），几何与 viewBox 完全一致。
-    署名写进仓库根 NOTICE.md §2d；删这个图形要同步撤署名，加别的 CC-BY 图形要同步补署名。
-    换图必须回到 scripts/icon_src/ 换源文件并重跑 _tmp 里的烘焙脚本，
-    禁止手改 media 下的 png（本脚本是唯一事实来源）。
-    底版仍是品牌蓝 #0A59F7 平底（与旧版一致，未改配色）。
-    安全区：分层前景按 alpha 实测最远半径缩放进 SAFE_R 安全圆（等比 0.81 直径），
-    避免启动器圆形裁剪切边；扁平 app_icon / startIcon 用 FLAT_R（方形蒙版可略大）。
-    两档半径都从图形 alpha 实测算，不是手抄尺寸，换任何图形都自动适配。
+应用图标（2026-11-30 第二版：磨砂玻璃底 + 摊开的书）
+    两枚源都在 scripts/icon_src/，都由本项目从同一张底图自行处理后得到，**不含第三方位图**：
+      glass_bg_512.png  深色磨砂玻璃底（无书）。做法：按实测圆角半径 16.2% 定位圆角方块，
+                        对净玻璃区做二阶多项式光场拟合，把书页区、内缘高光线、四角暗楔、
+                        原图深色背景全部换成拟合场（右下角原有水印残痕一并被替换），
+                        再叠回实测幅度的颗粒 —— 所以四角延续的是玻璃本身，不是深色背景。
+      glyph_book.png    白色书本 RGBA（摊开的书 + 一道穿过的风）。做法：由
+                        a = (成品 - 净玻璃) / (255 - 净玻璃) 逐通道反解出 alpha，
+                        取通道均值，再做一次形态学开运算（两次 MinFilter(9) + 两次 MaxFilter(9)）
+                        抹掉贴在玻璃内缘的细高光弧（宽 3~5 px），书页与风纹（宽 ≥17 px）保留。
+                        ★ 不用锐化：锐化会把半透明边的白边放大，是「不够清晰」的成因。
+    沿革：2026-11-30 第一版曾用 Game-icons.net 的第三方 CC BY 图形，已整体替换、
+          不再随本仓库分发，故 NOTICE §2d 相应改为「本项目自有资产」口径。
+    ★ 底版与图形是两枚独立文件 ⇒ 扁平档与分层档共用同一枚书；background.png 必须不透明
+      （分层 background 禁止透明，构建报 11516003），所以底版四角是实色玻璃而非透明。
+    安全区：分层前景按 alpha 实测最远半径缩放进 SAFE_R 安全圆（启动器圆形裁切安全圆 ——
+    上限，不是设计值），扁平 app_icon / startIcon 用 FLAT_R（方形蒙版，可略大）。
+    两档半径都从图形 alpha 实测算，不是手抄尺寸，换任何图形都自动适配；
+    GLYPH_SHRINK 是设计缩小系数（按图形实测的墨径再缩一档，避免撑满整格）。
+    本脚本是唯一事实来源：换图 = 替换 scripts/icon_src/ 下这两枚 png 再重跑本脚本，
+    禁止手改 media 下的 png。（从原始底图烘焙出这两枚的处理脚本一次性用完即弃、
+    不随仓库分发，来源与许可口径见仓库根 NOTICE.md 第 2d 节。）
 页签图标（15 张）仍用下方 24x24 逻辑坐标程序化绘制，图形未变，逐字节不得漂移。
 """
 import json
@@ -42,7 +44,8 @@ PROJECT = os.path.dirname(HERE)                      # .../Breeze-ohos
 ENTRY_MEDIA = os.path.join(PROJECT, 'entry', 'src', 'main', 'resources', 'base', 'media')
 APPSCOPE_MEDIA = os.path.join(PROJECT, 'AppScope', 'resources', 'base', 'media')
 ICON_SRC = os.path.join(HERE, 'icon_src')
-GLYPH_FILE = os.path.join(ICON_SRC, 'glyph_white_512.png')
+GLYPH_FILE = os.path.join(ICON_SRC, 'glyph_book.png')
+PLATE_FILE = os.path.join(ICON_SRC, 'glass_bg_512.png')
 
 # ---------------------------------------------------------------- 调色
 
@@ -61,6 +64,11 @@ SS = 8             # 超采样倍数，抗锯齿
 SAFE_R = 0.4053    # 分层前景安全半径占画布比（= 415/1024，启动器圆形裁切安全圆 —— 上限，不是设计值）
 FLAT_R = 0.4600    # 扁平 app_icon / startIcon 的最远墨径占画布比（方形蒙版，可略大）
 COVER_R = 0.3000   # 封面兜底图上的图形最远墨径占宽比
+
+# 磨砂玻璃底版：铺满整格，不做内缩。玻璃自身的圆角高光（实测 16.2% 半径）落在最外圈，
+# 会被启动器 ~24.7% 的圆角蒙版切掉 —— 而底版四角已经是延续过的玻璃（不是原图深色背景），
+# 所以蒙版怎么切都切在玻璃身上，不需要抠透明（分层 background 禁止透明，构建报 11516003）。
+PLATE_INSET = 1.0
 
 # 真机反馈「书太大、四边贴边」⇒ 三档共用一个设计缩小系数。
 # 上面三枚常量是「允许的上限」，GLYPH_SHRINK 才是实际落地的视觉重量；
@@ -196,7 +204,40 @@ def glyph_layer(canvas, radius_frac, color, factor=None):
 
 
 def app_icon(size=APP_SIZE):
-    """扁平应用图标：品牌蓝平底 + 白色书本（方形蒙版档）。"""
+    """扁平应用图标：磨砂玻璃底 + 白色书本（方形蒙版档）。
+
+    底版铺满整格、书本仍叠矢量图形（与分层前景同一个源）：这样扁平档与分层档是同一枚
+    图形，不会出现「启动器里是 A、启动页里是 B」。玻璃自身的圆角高光（实测 16.2% 半径）
+    落在最外圈，会被启动器 ~24.7% 的圆角蒙版盖住 —— 底版四角已经是延续过的玻璃
+    （不是原图的深色背景），所以蒙版怎么切都切在玻璃身上，不必抠透明
+    （分层 background 禁止透明，构建报 11516003）。
+    """
+    img = plate_layer(size, PLATE_INSET)
+    img.alpha_composite(glyph_layer(size, FLAT_R, WHITE))
+    return img
+
+
+def plate_layer(canvas, inset=PLATE_INSET):
+    """把磨砂玻璃底版等比缩放到 inset 比例、居中，空白处铺底版四角实测色。"""
+    if not os.path.exists(PLATE_FILE):
+        raise SystemExit('缺少应用图标底版源文件：' + PLATE_FILE)
+    plate = Image.open(PLATE_FILE).convert('RGB')
+    p = plate.load()
+    n = 8
+    corners = [p[x, y] for x in (0, plate.width - n) for y in (0, plate.height - n)
+               for dx in range(n) for dy in range(n)
+               for p2 in [p[x + dx, y + dy]]]
+    edge = tuple(int(round(sum(c[i] for c in corners) / len(corners))) for i in range(3))
+    out = Image.new('RGBA', (canvas, canvas), edge + (255,))
+    side = max(1, int(round(canvas * inset)))
+    img = plate.resize((side, side), Image.LANCZOS)
+    # 底版本身不透明，缩放后仍是实色方块 ⇒ 不需要蒙版，直接居中贴
+    out.paste(img, ((canvas - side) // 2, (canvas - side) // 2))
+    return out
+
+
+def glyph_flat_icon(size=APP_SIZE):
+    """旧扁平档：品牌蓝平底 + 白色书本（保留可用，换回纯色底时无需重写脚本）。"""
     img = Image.new('RGBA', (size, size), BRAND)
     ImageDraw.Draw(img).rounded_rectangle([0, 0, size - 1, size - 1],
                                           radius=int(size * 0.22), fill=BRAND)
@@ -218,8 +259,8 @@ def main():
             render_icon(TAB_SIZE, color, fn).save(path)
             print('wrote', path)
 
-    # 分层应用图标：background(纯色不透明) + foreground(书本，收进安全圆)
-    bg = Image.new('RGBA', (APP_SIZE, APP_SIZE), BRAND)
+    # 分层应用图标：background(磨砂玻璃底，不透明) + foreground(白色书本，收进安全圆)
+    bg = plate_layer(APP_SIZE)
     bg.save(os.path.join(ENTRY_MEDIA, 'background.png'))
     glyph_layer(APP_SIZE, SAFE_R, WHITE).save(os.path.join(ENTRY_MEDIA, 'foreground.png'))
     with open(os.path.join(ENTRY_MEDIA, 'layered_image.json'), 'w', encoding='utf-8') as f:

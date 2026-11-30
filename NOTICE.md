@@ -87,37 +87,31 @@ ArkTS 侧依赖仅为 OpenHarmony / HarmonyOS SDK 自带的 kit 与 `@ohos/*` �
   Rust 引擎侧的 `opencc.convert` 路由仍是**有意 passthrough**（原样返回文本），二者互不依赖。
 
 
-## 2d. 应用图标图形（美术资产，**非 GPL**）
+## 2d. 应用图标美术资产（**非 GPL**）
 
-自 2026-11-30 起，应用图标（分层图标的前景、`app_icon.png`、`startIcon.png`、`ic_app.png`）
-的书本图形**不是本项目原创**，而是第三方美术作品：
+应用图标 = 一块深色磨砂玻璃底 + 一枚白色书本图形（摊开的书，一道风穿过书页）。
+两枚入库源文件都由本项目从**一张生成式 AI 图像模型的出图**自行处理得到：
 
 | 项 | 值 |
 | --- | --- |
-| 图形 | `book-cover`（一本封面带纹样的书） |
-| 来源 | <https://game-icons.net/1x1/lorc/book-cover.html>（Game-icons.net，作者目录 `lorc`） |
-| 作者 | **Lorc** —— <https://lorcblog.blogspot.com> |
-| 许可 | **CC BY 3.0** —— <https://creativecommons.org/licenses/by/3.0/> |
-| 入库原文件 | `Breeze-ohos/scripts/icon_src/book-cover.orig.svg`（1,941 B，取自 Iconify 的 `game-icons:book-cover`） |
-| 派生产物 | `Breeze-ohos/scripts/icon_src/glyph_white_512.png`（仅做「改色为白 + 转 alpha + 居中缩放」，不改造型）→ 由 `Breeze-ohos/scripts/gen_icons.py` 合成进 media 下的 png |
+| 底版 | `Breeze-ohos/scripts/icon_src/glass_bg_512.png` —— 净磨砂玻璃（不含书），四角已延续为玻璃本身 |
+| 图形 | `Breeze-ohos/scripts/icon_src/glyph_book.png` —— 白色书本 RGBA（摊开的书 + 一道穿过的风） |
+| 合成 | `Breeze-ohos/scripts/gen_icons.py`（唯一事实来源）→ `foreground.png` / `background.png` / `app_icon.png` / `startIcon.png` / `ic_app.png` |
+| 生成方式 | 原始底图由**生成式 AI 图像模型**生成，提示词与后续处理均由本项目作者编写与执行；本项目**未使用任何第三方位图素材**，也**未复用上游 Breeze 图标的任何像素**（只参考其「蓝底白徽」设计语言） |
+| 本项目做的处理 | 按实测圆角半径定位圆角方块 → 对净玻璃区做二阶多项式光场拟合，把书页、内缘高光、四角暗楔、原图背景整片替换为拟合场（原图右下角带有的生成工具标识一并被覆盖移除，最终资产**不含任何工具标识或水印**）→ 由 `alpha = (成品 − 净玻璃) / (255 − 净玻璃)` 逐通道反解出书本 alpha，再做形态学开运算抹掉贴在玻璃内缘的细高光弧 → 拆成上面两枚透明资产。处理脚本一次性使用、不随仓库分发 |
 
-- **署名（CC BY 3.0 第 3 条要求）**：应用图标包含 Lorc 的 `book-cover`（<https://game-icons.net>），
-  依 **CC BY 3.0** 分发；本项目对其作了改色（白色前景）与缩放，造型未改。
-- **同名不同作者的辨析**（避免署错人）：Game-icons.net 上名为 `book-cover` 的图形有**两枚**，
-  分别出自 **Lorc** 与 **Delapouite**。本项目实际采用的是 **Lorc** 那枚 —— 判据是像素级的：
-  三枚 SVG 各强制 `fill=#fff` 后以 Edge headless 光栅成 256 px，入库件与 Lorc 原站那份
-  输出逐字节相同（12,826 B），与 Delapouite 那份不同（7,728 B）。
-  入库 SVG 与 Lorc 原站 SVG 的**字节**不同，只因 Iconify 重新压缩了路径命令（d 段 291 个数值
-  vs 原站 297 个），几何与 `viewBox` 完全一致。
-- **许可兼容性的如实说明**：CC BY 3.0 与 GPL-3 并非公认兼容（CC BY **4.0** 才被列入 GPL 兼容；
-  3.0 缺少允许下游升级许可的条款，且含禁止规避技术措施的限制）。据此本项目**不把该图形纳入
-  GPL 授权范围**：本仓库根 `LICENSE`（GPL-3）覆盖的是代码，本节的图形作为**可分离的美术资产**
-  按其自有许可（CC BY 3.0）随作品聚合分发（GPL-3 第 5 条末段意义上的 aggregate），
-  其 CC BY 3.0 义务（署名、标注改动）随本节持续附着。下游再分发时须二选一：
-  ① 连同本节署名一并保留；② 用自有图形替换 `Breeze-ohos/scripts/icon_src/` 下的源文件后
-  重跑 `python scripts/gen_icons.py` 重新生成全套图标（该脚本是唯一事实来源，替换成本为零）。
-- **底栏 15 枚页签图标**（`ic_tab_*.png`）与**背景色块**（`background.png`）仍是本项目原创绘制，
-  随本仓库按 GPL-3 分发，不受本节约束。
+- **许可主张**：本项目将该图标随本仓库按 **GPL-3** 授权分发。同时**如实说明一项不确定性**：
+  多数法域对**纯 AI 生成、人类创造性贡献有限**的美术物是否给予版权保护尚无定论，
+  因此本项目对该图标**不主张排他性权利** —— 任何人（包括不愿承受该不确定性的下游）
+  都可以用自有图形替换 `Breeze-ohos/scripts/icon_src/` 下那两枚 png，再跑
+  `python Breeze-ohos/scripts/gen_icons.py` 重生成全套图标，成本为零。
+- **沿革（2026-11-30 当天的一次替换，如实留痕）**：本节原先记的是 Game-icons.net 的
+  `book-cover`（作者 **Lorc**，**CC BY 3.0**）。该图形**已于同日整体替换、不再随本仓库分发**，
+  其 CC BY 3.0 署名义务对本仓库当前及以后的版本**不再适用**。
+  若有人取用的是替换前那一次提交（含 `icon_src/book-cover.orig.svg` 与
+  `icon_src/glyph_white_512.png`），那一版仍须按 CC BY 3.0 为 Lorc 署名。
+- **底栏 15 枚页签图标**（`ic_tab_*.png`）是本项目程序化原创绘制，随本仓库按 GPL-3 分发，
+  不受本节的 AI 生成口径影响。
 
 ## 3. 随源码分发的第三方插件夹具
 
