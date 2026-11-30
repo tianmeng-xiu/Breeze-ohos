@@ -279,3 +279,5 @@ hdc shell bm install -p /data/local/tmp/
 ## 许可
 
 代码本体为 GPL-3.0-or-later（全文见 [LICENSE](LICENSE)）；来源、许可表与随源码分发的第三方组件见 [NOTICE.md](NOTICE.md)，各 vendored 目录保留原始许可文本，不得删除。上文声明与免责中的「原样提供、无担保、无支持义务」与 GPL 第 16、17 条一致适用；任何分发行为均须同时携带许可文本与本声明。
+
+应用图标（`foreground.png` / `app_icon.png` / `startIcon.png` / `ic_app.png` 上的那本书）是第三方美术作品，**不随 GPL 授权**：出自 Game-icons.net 的 `book-cover`，作者 Lorc，许可 **CC BY 3.0**，须保留署名（细则与替换办法见 [NOTICE.md](NOTICE.md) 第 2d 节）。想去掉这项义务就用自有图形替换 `Breeze-ohos/scripts/icon_src/` 下的源文件，再跑一次 `python Breeze-ohos/scripts/gen_icons.py` 重生成全套图标即可，成本为零。底栏 15 枚页签图标与背景色块仍是本项目原创，随仓库按 GPL 分发。

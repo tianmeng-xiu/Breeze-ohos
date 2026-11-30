@@ -90,3 +90,7 @@ breeze_qjs_ohos/vendored/rquickjs-fork/
 # 构建期某个进程把未展开的 %SystemDrive% 当成相对路径，在仓库根建了同名目录（Windows 图标缓存 db）。
 # 每次出包都可能出现；已把 2026-11-11 那次移到 _tmp/junk_SystemDrive_20261111/，这里兜住避免污染工作树。
 %SystemDrive%/
+
+# scripts/gen_icons.py 被 import 时（或 py_compile 自检时）留下的字节码缓存，每次跑都会重建。
+__pycache__/
+*.pyc
