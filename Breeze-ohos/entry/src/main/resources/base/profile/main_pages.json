@@ -12,6 +12,7 @@
     "pages/PluginLoginPage",
     "pages/AboutPage",
     "pages/CloudSyncPage",
-    "pages/WebLoginPage"
+    "pages/WebLoginPage",
+    "pages/CacheManagerPage"
   ]
 }

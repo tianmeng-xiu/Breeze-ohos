@@ -19,6 +19,7 @@
  */
 import { PreferenceStore, PrefKeys } from '../data/kv/PreferenceStore';
 import { HttpClient, DEFAULT_UA } from '../data/net/HttpClient';
+import { CONVERT_AUTO } from './SystemLocale';
 
 /**
  * 阅读模式取值（s13 第 6 条，存库用短码，同样「只能新增不能改既有语义」）：
@@ -40,12 +41,17 @@ export class ReadDirection {
 }
 
 /**
- * 简繁转换档取值（存库用英文名，与上游 lib/config/global/global_setting.dart 的
- * enum ChineseConvertMode 成员名逐字一致 ⇒ 老用户的存档跨端可读；默认 off）。
+ * 简繁转换**实档**取值（存库用英文名，与上游 lib/config/global/global_setting.dart 的
+ * enum ChineseConvertMode 成员名逐字一致 ⇒ 老用户的存档跨端可读）。
  * 只影响界面显示（util/TextConvert），不参与搜索匹配与屏蔽词匹配。
+ *
+ * ⚠ 这里**没有** 'auto'。自动档是 s58 加的第 4 档，但它不属于上面这个「与上游 enum 逐字对齐、
+ * 且被词典方向直接读」的取值域 —— util/TextConvert 的 currentMode 只能装这三枚之一
+ * （词典按方向装、cvt 按 currentMode 选表）。'auto' 必须在进引擎之前被 util/SystemLocale 的
+ * resolveConvert 解成实档。存库侧允许存 'auto'，见 CONVERT_AUTO。
  */
 export class ChineseConvertMode {
-  /** 关闭（默认，原文照显） */
+  /** 关闭（原文照显） */
   static readonly OFF: string = 'off';
   /** 转为简体中文 */
   static readonly SIMPLIFIED: string = 'simplified';
@@ -53,14 +59,77 @@ export class ChineseConvertMode {
   static readonly TRADITIONAL: string = 'traditional';
 }
 
-/** 设置项的可读标签（选择器与摘要行共用，避免两处文案漂移）。 */
+/** 设置项的可读标签（选择器与摘要行共用，避免两处文案文案漂移）。 */
 export class SettingLabels {
   /** 与 ReadDirection 取值顺序一一对应 */
   static readonly READ_DIRECTION: string[] = ['从左到右', '从右到左'];
   /** 与 ReadScrollMode 取值顺序一一对应（s13 第 6 条：更多页「阅读模式」行与选项菜单共用） */
   static readonly READ_SCROLL_MODE: string[] = ['横向翻页', '从上向下滚动'];
-  /** 与 ChineseConvertMode 取值顺序一一对应（文案照抄上游 zh_CN.i18n.json 的 chineseConvertMode） */
-  static readonly CHINESE_CONVERT: string[] = ['关闭', '简体中文', '繁体中文'];
+  /**
+   * 简繁转换四档的可读标签（s58 加「自动」并置首 = 默认档）。
+   * ⚠ 顺序变了 ⇒ 别再拿数组下标当语义读：前一档「关闭」现在在 [1] 位，
+   * pages/SettingPage 的 convertSub 判「是不是关闭档」用的是 SettingCodes.CHINESE_CONVERT[1]，
+   * 不是字面量 0。文案前三字照抄上游 zh_CN.i18n.json 的 chineseConvertMode。
+   */
+  static readonly CHINESE_CONVERT: string[] = ['自动', '关闭', '简体中文', '繁体中文'];
+}
+
+/** 与上面各档标签**同序**的存库码（选择器 index → 值、值 → 下标都查这一枚，别再写 if 链）。 */
+export class SettingCodes {
+  static readonly CHINESE_CONVERT: string[] =
+    [CONVERT_AUTO, ChineseConvertMode.OFF, ChineseConvertMode.SIMPLIFIED, ChineseConvertMode.TRADITIONAL];
+}
+
+/** 1 MB / 1 GB 的字节数：容量档位一律用它乘出来，别写十亿级的裸数字（形似手机号，会被发布门禁的
+ *  P1-PHONE 拦住，也让读代码的人先愣一下）。 */
+const MB: number = 1048576;
+const GB: number = 1024 * MB;
+
+/**
+ * 缓存上限的可选档位（s58 缓存管理页）。**数值与顺序逐字照抄上游**
+ * Breeze/lib/page/setting/cache/cache_setting_page.dart 的 _cacheLimitLabels：
+ * 512 MB / 1 GB（上游 @Default(1 GB)）/ 2 GB / 4 GB / 8 GB / 16 GB。
+ * 存的是**字节数**不是下标（与自动阅读三项同一口径：存实际值，以后增删档位不作废老数据）。
+ * ⚠ 4 GB 以上超出 int32：OHOS preferences 存的是 int64，ArkTS number 是 double，
+ *   2^53 以内精确，所以这里可以直接存字节数，别改成 MB（换单位 = 换语义，老数据要重算）。
+ */
+export class CacheLimitOptions {
+  /** 与 SettingLabels 一样：下标只在本表内自洽，别拿它当别处的下标读 */
+  static readonly VALUES: number[] = [
+    512 * MB, 1 * GB, 2 * GB, 4 * GB, 8 * GB, 16 * GB
+  ];
+  static readonly LABELS: string[] = ['512 MB', '1 GB', '2 GB', '4 GB', '8 GB', '16 GB'];
+  /** 上游默认档（global_setting.dart:181 @Default(1073741824)） */
+  static readonly DEFAULT: number = 1 * GB;
+
+  /** 字节数 → 展示文案；不在档位表里（手改库/以后加档）也给得出人话，不甩一长串裸数字 */
+  static labelOf(bytes: number): string {
+    for (let i = 0; i < CacheLimitOptions.VALUES.length; i++) {
+      if (CacheLimitOptions.VALUES[i] === bytes) {
+        return CacheLimitOptions.LABELS[i];
+      }
+    }
+    if (bytes >= GB) {
+      return (bytes / GB).toFixed(1) + ' GB';
+    }
+    if (bytes >= MB) {
+      return (bytes / MB).toFixed(0) + ' MB';
+    }
+    return bytes + ' B';
+  }
+
+  /** 合法档位表内的下限（脏数据回落用；0/负数/表外值一律落 DEFAULT） */
+  static nearest(bytes: number): number {
+    if (!Number.isFinite(bytes)) {
+      return CacheLimitOptions.DEFAULT;
+    }
+    for (let i = 0; i < CacheLimitOptions.VALUES.length; i++) {
+      if (CacheLimitOptions.VALUES[i] === bytes) {
+        return bytes;
+      }
+    }
+    return CacheLimitOptions.DEFAULT;
+  }
 }
 
 /** 设置页展示用的运行时快照（不含敏感值，Cookie 只给条目数）。 */
@@ -72,8 +141,8 @@ export class UserSettingsSnapshot {
   tapToScroll: boolean = false;
   /** s13 第 6 条：阅读模式（pager / webtoon） */
   scrollMode: string = ReadScrollMode.PAGER;
-  /** 简繁转换档（off / simplified / traditional） */
-  chineseConvert: string = ChineseConvertMode.OFF;
+  /** 简繁转换存档档（auto / off / simplified / traditional；auto 是 s58 新增的**默认**档） */
+  chineseConvert: string = CONVERT_AUTO;
   cookieHostCount: number = 0;
 }
 
@@ -99,6 +168,13 @@ export class UserSettings {
   private static readonly KEY_AUTO_COL_MS: string = 'reader_auto_col_ms';
   private static readonly KEY_AUTO_PAGE_MS: string = 'reader_auto_page_ms';
   private static readonly KEY_AUTO_DIST_PCT: string = 'reader_auto_dist_pct';
+  /**
+   * s58 缓存管理页两枚键（照抄上游语义、不照抄键名）：上限字节数 + 是否自动清理。
+   * 上游对应 global_setting.dart 的 cacheSizeLimit / autoCleanCache；我方不进 PrefKeys
+   * 的理由与自动阅读三项相同 = PrefKeys 属 data 层写域，本模块只加自己的 private 键。
+   */
+  private static readonly KEY_CACHE_LIMIT: string = 'cache_limit_bytes';
+  private static readonly KEY_CACHE_AUTO_CLEAN: string = 'cache_auto_clean';
   /** 阅读方向；非法值（老数据或手改库）一律回落默认 */
   static readDirection(): string {
     const v: string = PreferenceStore.getInstance().getString(PrefKeys.READ_DIRECTION, ReadDirection.LTR);
@@ -167,29 +243,36 @@ export class UserSettings {
   }
 
   /**
-   * 简繁转换档：非法值（老数据、手改库、别端写进来的陌生档）一律回落 off，
-   * 兜底方向同样选「原文照显」—— 转换是有副作用的显示改写，脏数据不该改用户看到的字。
+   * 简繁转换**存档**档：s58 起默认 'auto'（跟随系统语言）。四档之外的值（老数据、手改库、
+   * 别端写进来的陌生档）也回落 auto —— 兜底方向从「原文照显」改成「按系统语言推断」，
+   * 是本轮用户裁定的默认档（"默认选择自动选项"）；判定本身对第三者语言输出 off，
+   * 所以脏数据最坏结果是「不转换」，仍然不会乱改用户看到的字。
+   * ⚠ 返回的是**存档档**，可能等于 'auto'，不能直接喂 TextConvert.setMode —— 要先过
+   *    util/SystemLocale.resolveConvert 解成实档（冷启动点 pages/Index、切档点 pages/SettingPage）。
    */
   static readChineseConvert(): string {
     const v: string = PreferenceStore.getInstance()
-      .getString(UserSettings.KEY_CHINESE_CONVERT, ChineseConvertMode.OFF);
-    if (v === ChineseConvertMode.SIMPLIFIED || v === ChineseConvertMode.TRADITIONAL) {
+      .getString(UserSettings.KEY_CHINESE_CONVERT, CONVERT_AUTO);
+    if (v === ChineseConvertMode.SIMPLIFIED || v === ChineseConvertMode.TRADITIONAL
+      || v === ChineseConvertMode.OFF) {
       return v;
     }
-    return ChineseConvertMode.OFF;
+    return CONVERT_AUTO;
   }
 
   /**
    * 档位的响应式副本键（AppStorage）：写入口只在本类一处，消费方别各自 setOrCreate。
    * 注意转换结果的重绘不靠这个键 —— 词典是异步读入的，UI 需要的是「词典到货」信号，
    * 那条走 TextConvert.STORAGE_CONVERT_REV（util/TextConvert 里 bumpRev）。
+   * 副本里存的是**存档档**（可能是 'auto'）：显示处要的是用户选的那档，不是推断结果。
    */
   static readonly STORAGE_CHINESE_CONVERT: string = 'chineseConvertMode';
 
-  /** 同步推档位副本（不落库、不读词典） */
+  /** 同步推档位副本（不落库、不读词典、不解自动档） */
   static pushChineseConvert(value: string): string {
-    let v: string = ChineseConvertMode.OFF;
-    if (value === ChineseConvertMode.SIMPLIFIED || value === ChineseConvertMode.TRADITIONAL) {
+    let v: string = CONVERT_AUTO;
+    if (value === ChineseConvertMode.SIMPLIFIED || value === ChineseConvertMode.TRADITIONAL
+      || value === ChineseConvertMode.OFF) {
       v = value;
     }
     AppStorage.setOrCreate<string>(UserSettings.STORAGE_CHINESE_CONVERT, v);
@@ -253,6 +336,36 @@ export class UserSettings {
 
   static async setAutoDistancePct(pct: number): Promise<void> {
     await PreferenceStore.getInstance().putInt(UserSettings.KEY_AUTO_DIST_PCT, pct);
+  }
+
+  // ---------------------------------------------------------- s58 缓存管理
+
+  /**
+   * 缓存上限（字节）；未设置或存了表外值都回落上游默认 1 GB。
+   * 只放行档位表里的六个数（与 nearest 同一口径），所以「手改库改成 3GB」不会
+   * 让淘汰逻辑去追一个界面上根本选不到的目标。
+   */
+  static cacheLimitBytes(): number {
+    const v: number = PreferenceStore.getInstance().getInt(UserSettings.KEY_CACHE_LIMIT, CacheLimitOptions.DEFAULT);
+    return CacheLimitOptions.nearest(v);
+  }
+
+  /**
+   * 写上限：先落库再返回。与 setUserAgent 同一条理由 —— 先改内存再落库，
+   * 一旦落库失败就是「本次生效、重启又变回去」，比不生效更难查。
+   * 不落 AppStorage 副本：这枚值只有缓存页与淘汰逻辑自己读，没有 UI 需要即时响应。
+   */
+  static async setCacheLimitBytes(bytes: number): Promise<void> {
+    await PreferenceStore.getInstance().putInt(UserSettings.KEY_CACHE_LIMIT, CacheLimitOptions.nearest(bytes));
+  }
+
+  /** 是否自动清理缓存（上游 autoCleanCache 默认 true）；关掉 = 淘汰整条链路空转 */
+  static cacheAutoClean(): boolean {
+    return PreferenceStore.getInstance().getBool(UserSettings.KEY_CACHE_AUTO_CLEAN, true);
+  }
+
+  static async setCacheAutoClean(on: boolean): Promise<void> {
+    await PreferenceStore.getInstance().putBool(UserSettings.KEY_CACHE_AUTO_CLEAN, on);
   }
 
   /**

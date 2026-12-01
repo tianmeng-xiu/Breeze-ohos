@@ -13,7 +13,9 @@ import { CookieJar } from './net/CookieJar';
 import { HttpClient } from './net/HttpClient';
 import { DbHelper } from './db/DbHelper';
 import { MangaRepository } from './db/MangaRepository';
-import { ImageCache } from './image/ImageCache';
+import { ImageCache, TrimResult } from './image/ImageCache';
+import { CacheAudit } from './image/CacheAudit';
+import { UserSettings } from '../util/UserSettings';
 import { SourceManager } from './source/SourceManager';
 import { PluginSourceRegistry } from './source/PluginSourceRegistry';
 import { PluginImageOps } from './source/PluginImageOps';
@@ -49,6 +51,25 @@ export async function initDataLayer(context: common.UIAbilityContext): Promise<v
     Logger.w('插件图源同步失败（忽略）：' + ((e as Error).message ?? String(e)));
   }
   Logger.i('数据层初始化完成');
+
+  // s58：启动时按上限削一次图片缓存。**刻意不 await**（同下面 autoLoadAll 的理由：
+  // 这是一次全目录 walk + 可能的批量 unlink，挂在首帧链路上就是旧缺陷「设置页首帧卡白」
+  // 换个位置复现）。三条保证：① 内部两段各有软预算，到点交部分结果不追；② 关掉「自动清理」
+  // 直接返回；③ 任何异常只记日志，不得让启动失败。与上游的差异（按最旧削 vs 上游整片清）
+  // 写在 ImageCache.trimToLimit 的注释里，别在那里之外再解释一遍。
+  if (UserSettings.cacheAutoClean()) {
+    const bootLimit: number = UserSettings.cacheLimitBytes();
+    ImageCache.getInstance().trimToLimit(bootLimit, true).then((t: TrimResult): void => {
+      // 读数记进 26 号行（CacheAudit 不 import ImageCache，回报由调用方做，免得成环）
+      CacheAudit.noteTrim(true, t.deleted, t.freed, t.before, t.note);
+      if (t.deleted > 0) {
+        // 删过东西就得让那两页重算，否则它们还挂着削峰前的旧数字
+        ImageCache.bumpCacheRevision();
+      }
+    }).catch((e: Error): void => {
+      Logger.w('启动图片缓存削峰失败（忽略）：' + (e.message ?? String(e)));
+    });
+  }
 
   // 第 7 条（2026-11-11 用户裁定）：插件自动装载。**刻意不 await**：
   //  - 三方 bundle 的顶层代码可能自发网络请求，等它 = 拖慢首帧（本函数整体是 fire-and-forget，

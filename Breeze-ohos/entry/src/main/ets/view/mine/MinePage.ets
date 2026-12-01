@@ -319,10 +319,14 @@ export struct MinePage {
 
           // BUG5：占用是真统计值，失败/未就绪时文案本身就是「点此重试」，点击再统计一次
           this.GroupCard('存储', [
-            new MineMenuItem('缓存占用', (): string => {
+            // s58 需求 2 + 用户复核：原「缓存管理」「缓存占用」两行都在讲缓存 ⇒ 合为一行。
+            // 占用数字（cacheText，含可重试失败态）并入摘要，点击进详情页；进入本页时已 measureCache 过一次。
+            new MineMenuItem('缓存管理', (): string => {
               return this.cacheText();
             }, () => {
-              this.measureCache();
+              router.pushUrl({ url: 'pages/CacheManagerPage' }).catch((err: Object): void => {
+                Logger.ex('打开缓存管理页失败', err as Object);
+              });
             }),
             new MineMenuItem('清理缓存', (): string => {
               return '';

@@ -42,6 +42,13 @@ const DISK_EXT: string = '.img';
 /** 异步统计的批大小：每批最多 64 个 stat，批与批之间让出一帧。 */
 const STAT_BATCH: number = 64;
 /**
+ * s58 缓存削峰（trimToLimit）的两枚常量：
+ *  - TRIM_BUDGET_MS = 数大小的软预算（到点交已数到的部分，不追完）。
+ *  - TRIM_YIELD_EVERY = 每删这么多个让一帧（启动路径上绝不能连续几万次 unlink）。
+ */
+const TRIM_BUDGET_MS: number = 6000;
+const TRIM_YIELD_EVERY: number = 32;
+/**
  * s37 A3：纯黑探针（readPixelsToArea 抽中心 16x16）走哪一档时序。**只有两档，两档都保住
  * 「纯黑页不落盘」这条保护**（判黑仍然是写盘的唯一前置，变的只是写盘发生在哪一刻）：
  *   true（现役）= 异步档：解码一完就把位图交回调用方上屏，探针在后台跑，探针回来后再补落盘 /
@@ -164,6 +171,31 @@ export class DiskUsage {
   /** 字节数是否可信：false = 一次 stat 都没成功，只剩文件数（保底口径，见 walkUsage） */
   sized: boolean = true;
   /** 未数完或失败的真实原因（含 code 与 message），同时写进 Logger 供真机回传 */
+  note: string = '';
+}
+
+/**
+ * s58 trimToLimit 的单个文件候选（大小 + 最后写入时间）。
+ * 具名类理由同 WalkState（10605038）。mtimeSec 单位是**秒**（fs.Stat.mtime 原单位）。
+ */
+class CacheFileEntry {
+  path: string = '';
+  bytes: number = 0;
+  mtimeSec: number = 0;
+}
+
+/** trimToLimit 的结果（详情页与启动清理都要看得见发生了什么） */
+export class TrimResult {
+  /** 扫到的文件数 */
+  scanned: number = 0;
+  /** 削前字节 */
+  before: number = 0;
+  /** 实删个数 / 释放字节 */
+  deleted: number = 0;
+  freed: number = 0;
+  /** 没数完或没削够（到软预算就交，不追） */
+  partial: boolean = false;
+  /** 一句话说明（空串 = 一切正常，或压根没超上限） */
   note: string = '';
 }
 
@@ -1224,6 +1256,141 @@ export class ImageCache {
   /** 当前内存缓存条目数（调试/内存面板用）。 */
   memSize(): number {
     return this.mem.size;
+  }
+
+  /** 页图内存条目数（s58 详情页分开报两桶；旧 memSize() 只覆盖封面桶，别再拿它当全部）。 */
+  pageMemSize(): number {
+    return this.pageMem.size;
+  }
+
+  /** 正被界面持有的位图枚数（>0 时淘汰只能记 pendingRelease，不能真 release）。 */
+  pinnedCount(): number {
+    return this.pinned.size;
+  }
+
+  /** 图片缓存目录绝对路径；未初始化返回空串（调用方必须判空，别拼出 'undefined'） */
+  cacheRootPath(): string {
+    return this.cacheRoot;
+  }
+
+  /**
+   * s58：把图片目录削到上限以下（**按 mtime 从最旧开始删**）。
+   *
+   * 与上游的差异（有意，且是更安全的一档）：上游 manage_cache.dart 是「超过 cacheSizeLimit
+   * 就置 needCleanCache 标记，下次启动把整片缓存全删」；我方是当场按最旧顺序削到上限内。
+   * 上游那种「要么不动、要么全清」在 30 MB/页的漫画站上代价极大（一次误判 = 全部重下），
+   * 而且它的删除发生在下一次启动的主链路里。这里既不整片清，也不在启动路径上等结果。
+   *
+   * 三条硬口径：
+   *  - **mtime 单位是秒**（SDK :4919 原文），比较时同为秒即可，别一半乘 1000 一半不乘。
+   *    **atime 不可用**（同文件 :4907 Note：user data 默认 noatime）⇒ 只有 mtime 可依据，
+   *    所以「最近在读的那页」在系统层面无法识别，只能靠"最后写入时间"近似。
+   *  - 删除**不 release 任何位图**：磁盘删除与内存位图生命周期无关（内存侧本来就有 pinned
+   *    计数与 pendingRelease 两道保护，见 :341 那段），删盘不会让屏上正在显示的图变黑。
+   *  - 统计/删除都带软预算：到点交已删的部分并在 note 里写清楚，绝不死循环把启动拖住。
+   */
+  async trimToLimit(limitBytes: number, atBoot: boolean): Promise<TrimResult> {
+    const r: TrimResult = new TrimResult();
+    if (limitBytes <= 0 || !Number.isFinite(limitBytes)) {
+      r.note = '上限非法，未执行';
+      return r;
+    }
+    if (!this.ensureCacheRoot()) {
+      r.note = '缓存目录未就绪';
+      return r;
+    }
+    const deadline: number = Date.now() + TRIM_BUDGET_MS;
+    let names: string[] = [];
+    try {
+      names = await fs.listFile(this.cacheRoot);
+    } catch (err) {
+      r.note = '列举失败 ' + errBrief(err as Object);
+      Logger.e('缓存削峰列举失败：' + r.note);
+      return r;
+    }
+    r.scanned = names.length;
+    // 逐个取大小与修改时间（批 + 让帧 + 软预算，同 walkUsage 的口径）
+    const entries: CacheFileEntry[] = [];
+    let i: number = 0;
+    while (i < names.length) {
+      const end: number = Math.min(i + STAT_BATCH, names.length);
+      const jobs: Promise<void>[] = [];
+      for (let k = i; k < end; k++) {
+        jobs.push(this.probeOne(this.cacheRoot + '/' + names[k], entries, r));
+      }
+      await Promise.all(jobs);
+      i = end;
+      if (i < names.length && Date.now() >= deadline) {
+        r.partial = true;
+        r.note = '文件较多，只数到 ' + i + '/' + names.length;
+        break;
+      }
+      if (i < names.length) {
+        await yieldFrame();
+      }
+    }
+    let total: number = 0;
+    for (let k = 0; k < entries.length; k++) {
+      total += entries[k].bytes;
+    }
+    r.before = total;
+    if (entries.length === 0) {
+      return r;
+    }
+    if (total <= limitBytes) {
+      // 没超上限是绝大多数情况：静默返回，只在日志里留一行，别每次启动都弹东西
+      Logger.i((atBoot ? '启动' : '手动') + '缓存检查：' + total + ' B 未超上限 ' + limitBytes + ' B');
+      return r;
+    }
+    // 最旧在前；mtime 读不到（=0）的排最前，等于「宁可先删不认识的」
+    entries.sort((a: CacheFileEntry, b: CacheFileEntry): number => a.mtimeSec - b.mtimeSec);
+    let freed: number = 0;
+    let deleted: number = 0;
+    for (let k = 0; k < entries.length; k++) {
+      if (total - freed <= limitBytes) {
+        break;
+      }
+      if (Date.now() >= deadline + TRIM_BUDGET_MS) {
+        r.partial = true;
+        r.note = '到点只删了 ' + deleted + ' 个，剩余下次再削';
+        break;
+      }
+      const e: CacheFileEntry = entries[k];
+      try {
+        await fs.unlink(e.path);
+        freed += e.bytes;
+        deleted += 1;
+      } catch (err) {
+        if (r.note.length === 0) {
+          r.note = '删除失败 ' + errBrief(err as Object);
+        }
+      }
+      if (deleted % TRIM_YIELD_EVERY === 0) {
+        await yieldFrame();
+      }
+    }
+    r.deleted = deleted;
+    r.freed = freed;
+    Logger.i('图片缓存削峰（' + (atBoot ? '启动' : '手动') + '）：清前 ' + total + ' B → 删 '
+      + deleted + ' 个 / 释放 ' + freed + ' B，剩 ' + (total - freed) + ' B（上限 ' + limitBytes + ' B）'
+      + (r.partial ? '（部分）' : ''));
+    return r;
+  }
+
+  /** 单个文件的「大小 + 修改时间」取样，成功才进 entries（读不到的直接跳过，不占删除候选） */
+  private async probeOne(path: string, out: CacheFileEntry[], r: TrimResult): Promise<void> {
+    try {
+      const info: fs.Stat = await fs.stat(path);
+      const e: CacheFileEntry = new CacheFileEntry();
+      e.path = path;
+      e.bytes = info.size;
+      e.mtimeSec = info.mtime;
+      out.push(e);
+    } catch (err) {
+      if (r.note.length === 0) {
+        r.note = '读文件信息失败 ' + errBrief(err as Object);
+      }
+    }
   }
 
   /**

@@ -34,11 +34,13 @@ import { TextConvert } from '../util/TextConvert';
 import { FeatureDiag } from '../util/FeatureDiag';
 import { UpdateChecker } from '../util/UpdateChecker';
 import { UserSettings } from '../util/UserSettings';
+import { resolveConvert } from '../util/SystemLocale';
 import { PluginStore, PluginRecord } from '../util/PluginStore';
 import { deriveLocalUuid } from '../util/PluginUuid';
 import { PluginInit } from '../util/PluginInit';
 import { JmRaceDiag } from '../util/JmRaceDiag';
 import { SourceManager } from '../data/source/SourceManager';
+import { CacheAudit } from '../data/image/CacheAudit';
 
 /** rawfile 路径（不带 rawfile/ 前缀）。real.bundle.cjs 可选：缺则面板第 7 项 SKIP。 */
 const RAW_SELFTEST: string = 'plugins/selftest.bundle.cjs';
@@ -102,6 +104,8 @@ class DiagReport {
   jmRace: string = '';
   /** 25 builtinSources（s52）：内置图源开关的在册/可见/内存态/盘上值读数（纯观测）。 */
   builtinSources: string = '';
+  /** 26 cacheAudit（s58）：缓存清点与削峰的计数读数（纯观测，不含任何路径与文件名）。 */
+  cacheAudit: string = '';
   storageRoot: string = '';
   verdict: string = '';
   items: DiagItem[] = [];
@@ -264,6 +268,8 @@ struct Index {
   private diagJmRace: string = '';
   /** 25 builtinSources 行原文（s52）：SourceManager.diagHint()，现算不落盘。 */
   private diagBuiltIn: string = '';
+  /** 26 cacheAudit 行原文（s58）：CacheAudit.hint()，现算不落盘。 */
+  private diagCache: string = '';
 
   /** 诊断面板显隐（用户 m02396 硬约束：不许压屏幕顶部 ⇒ 改底部弹层 + 可收起）。 */
   @State diagOpen: boolean = true;
@@ -342,9 +348,12 @@ struct Index {
   aboutToAppear(): void {
     // 宿主路由需要 context（preferences/bundleManager）；面板全部异步逻辑由 runDiag 驱动。
     BreezeHost.init(getContext(this) as common.UIAbilityContext);
-    // 简繁转换冷启动预热：读档（off 时不读词典，直接返回）+ 就绪后 bumpRev 让各显示处重绘。
+    // 简繁转换冷启动预热：读**存档档** → 解自动档成实档 → 喂引擎（off 时不读词典，直接返回）
+    // + 就绪后 bumpRev 让各显示处重绘。s58 起默认档是 auto，而引擎只认 off/simplified/
+    // traditional ⇒ 这一层 resolve 是必须的，不能省。
     // 刻意不 await：首帧不等 IO；catch 只打日志（引擎内部已吞错并留未就绪态）。
-    TextConvert.getInstance().setMode(UserSettings.readChineseConvert(), getContext(this).resourceManager)
+    TextConvert.getInstance().setMode(resolveConvert(UserSettings.readChineseConvert()).mode,
+      getContext(this).resourceManager)
       .catch((e: Object): void => {
         Logger.ex('简繁转换预热失败', e);
       });
@@ -1252,6 +1261,18 @@ struct Index {
       pushFixed(25, 'builtinSources', 'INFO', 'unavailable: ' + em(e as Object), 200);
     }
 
+    // ---- 26 cacheAudit（s58）：缓存清点 / 削峰读数（INFO 不计入判定，只含计数与容量）。
+    // 判读：scan=0 且 trim=0/0 = 没进过缓存管理页、启动自动清理也没跑（开关关着或从没超上限）；
+    // trim 有值而 lastDeleted=0 = 跑过但没超上限（正常）；scanPartial>0 = 软预算到点只交了部分结果。
+    try {
+      const chint26: string = CacheAudit.hint();
+      this.diagCache = chint26;
+      pushFixed(26, 'cacheAudit', 'INFO', chint26, 720);
+    } catch (e) {
+      this.diagCache = 'throw: ' + em(e as Object);
+      pushFixed(26, 'cacheAudit', 'INFO', 'unavailable: ' + em(e as Object), 200);
+    }
+
     // ---- 总判定 + 可复制 JSON。S4 起前缀 S4（判定 12 项：S2 七项 + net + download + unload +
     //      fileChain + jailEscape；pluginIndex/selftest/exports 为 INFO 不计入），如需回退字样可改。
     const verdict: string = fails === 0
@@ -1285,6 +1306,7 @@ struct Index {
     report.pluginCfgKeys = this.diagKeys;
     report.jmRace = this.diagJmRace;
     report.builtinSources = this.diagBuiltIn;
+    report.cacheAudit = this.diagCache;
     report.storageRoot = this.diagStorageRoot;
     report.verdict = verdict;
     report.items = items;

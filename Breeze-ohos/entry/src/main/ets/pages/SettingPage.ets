@@ -25,7 +25,8 @@ import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
 import { Theme, Dim } from '../view/common/Theme';
-import { UserSettings, ReadDirection, SettingLabels, ChineseConvertMode } from '../util/UserSettings';
+import { UserSettings, ReadDirection, SettingLabels, SettingCodes, ChineseConvertMode } from '../util/UserSettings';
+import { CONVERT_AUTO, resolveConvert, ConvertResolve } from '../util/SystemLocale';
 import { CookieJar } from '../data/net/CookieJar';
 import { ImageCache, DiskUsage, CacheUsageText } from '../data/image/ImageCache';
 import { Logger } from '../util/Logger';
@@ -51,6 +52,13 @@ struct SettingPage {
   @State directionLabel: string = SettingLabels.READ_DIRECTION[0];
   /** 简繁转换档的可读标签（行内摘要用） */
   @State convertLabel: string = SettingLabels.CHINESE_CONVERT[0];
+  /** 简繁转换的**存档档**（s58 加：自动档要在行上显出来，不能只显标签） */
+  @State convertSaved: string = CONVERT_AUTO;
+  /**
+   * 自动档的推断结果（s58）。进页面解一次、切档时再解一次：系统语言不会在页面停留期间变，
+   * 所以不必挂监听；但必须存成 @State —— 摘要行要读它的 mode 与 reason。
+   */
+  @State autoResolve: ConvertResolve = new ConvertResolve();
   /**
    * 词典就绪标记（摘要行的第二句用）：切档是异步读词典的，
    * 读失败或还在途时行内说清楚「词典未就绪」，别让行看起来已经生效。
@@ -89,28 +97,40 @@ struct SettingPage {
     this.directionLabel = snap.readDirection === ReadDirection.RTL
       ? SettingLabels.READ_DIRECTION[1] : SettingLabels.READ_DIRECTION[0];
     this.tapToScroll = snap.tapToScroll;
+    // 简繁转换：存档档与推断结果都要刷 —— 标签按存档档取（用户选的是哪档），
+    // 摘要还要按推断结果写依据（自动档时），两者不是同一个东西。
+    this.convertSaved = snap.chineseConvert;
     this.convertLabel = SettingLabels.CHINESE_CONVERT[this.indexOfConvert(snap.chineseConvert)];
+    this.autoResolve = resolveConvert(snap.chineseConvert);
     this.hosts = CookieJar.getInstance().knownHosts();
   }
 
-  /** 档位 → 标签下标（与 SettingLabels.CHINESE_CONVERT 顺序一一对应，非法值落 0 = 关闭） */
+  /** 档位 → 标签下标（查 SettingCodes.CHINESE_CONVERT 同序表，非法值落 0 = 自动） */
   private indexOfConvert(mode: string): number {
-    if (mode === ChineseConvertMode.SIMPLIFIED) {
-      return 1;
-    }
-    if (mode === ChineseConvertMode.TRADITIONAL) {
-      return 2;
+    const codes: string[] = SettingCodes.CHINESE_CONVERT;
+    for (let i = 0; i < codes.length; i++) {
+      if (codes[i] === mode) {
+        return i;
+      }
     }
     return 0;
   }
 
-  /** 简繁转换行的摘要：当前档 + 一句口径说明（说明固定，不随档位变）。 */
+  /** 简繁转换行的摘要：当前档 + 一句口径说明（说明随档位变，自动档要说凭什么）。 */
   private convertSub(): string {
     // 必须读一次 cvtRev 登记节点依赖：词典异步就绪时引擎只 bumpRev，isReady() 与 convertLabel
     // 自己不会触发重绘 —— 不读这行，「词典未就绪」后缀会一直挂着（与各显示处 cvtShow 首行读 rev 同一形态）。
     const rev: number = this.cvtRev;
     const ready: boolean = TextConvert.getInstance().isReady() && rev >= 0;
-    if (this.convertLabel !== SettingLabels.CHINESE_CONVERT[0] && !ready) {
+    // 自动档：把推断结果与依据直接写在行上，用户才能看出「我什么都没选，字却变了」是凭什么
+    if (this.convertSaved === CONVERT_AUTO) {
+      const r: ConvertResolve = this.autoResolve;
+      if (r.mode === ChineseConvertMode.OFF) {
+        return '自动 · ' + r.reason;
+      }
+      return '自动 · ' + r.reason + (ready ? '' : '（词典未就绪）');
+    }
+    if (this.convertLabel !== SettingLabels.CHINESE_CONVERT[1] && !ready) {
       return this.convertLabel + ' · 词典未就绪';
     }
     return this.convertLabel + ' · 仅作用于界面显示，不参与搜索匹配';
@@ -220,8 +240,10 @@ struct SettingPage {
   }
 
   /**
-   * 简繁转换选择器（三档，文案照抄上游 zh_CN.i18n.json）。
-   * 顺序 = 先落库推副本（UserSettings），再让引擎切档读词典（TextConvert），最后 toast：
+   * 简繁转换选择器（s58 起四档：自动 / 关闭 / 简体中文 / 繁体中文，自动 = 默认档）。
+   * 顺序 = 先落库推副本（UserSettings，存的是**存档档**，可能是 auto），再把存档档解成实档喂引擎
+   * （util/SystemLocale.resolveConvert —— TextConvert 只认 off/simplified/traditional，'auto'
+   * 必须在进引擎前解掉），最后 toast。
    * 引擎切档是异步的（STPhrases 819 KB），它读完自己 bumpRev，各显示处才重绘成新档。
    * 取消会 reject，必须 catch（与 pickDirection 同口径）。
    */
@@ -229,18 +251,30 @@ struct SettingPage {
     promptAction.showActionMenu({
       title: '简繁转换',
       buttons: [
+        { text: '自动（跟随系统语言）', color: Theme.brand },
         { text: '关闭', color: Theme.brand },
         { text: '简体中文', color: Theme.brand },
         { text: '繁体中文', color: Theme.brand }
       ]
     }).then(async (res: promptAction.ActionMenuSuccessResponse): Promise<void> => {
-      const v: string = res.index === 1 ? ChineseConvertMode.SIMPLIFIED
-        : (res.index === 2 ? ChineseConvertMode.TRADITIONAL : ChineseConvertMode.OFF);
-      await UserSettings.setChineseConvert(v);
-      this.convertLabel = SettingLabels.CHINESE_CONVERT[this.indexOfConvert(v)];
+      const codes: string[] = SettingCodes.CHINESE_CONVERT;
+      const idx: number = res.index >= 0 && res.index < codes.length ? res.index : 0;
+      const saved: string = codes[idx];
+      await UserSettings.setChineseConvert(saved);
+      this.convertSaved = saved;
+      this.convertLabel = SettingLabels.CHINESE_CONVERT[this.indexOfConvert(saved)];
+      // 解自动档 → 实档，并刷进 @State 让摘要行立刻显出新依据
+      const r: ConvertResolve = resolveConvert(saved);
+      this.autoResolve = r;
       const rm = getContext(this).resourceManager;
-      await TextConvert.getInstance().setMode(v, rm);
-      this.toast(v === ChineseConvertMode.OFF ? '已关闭简繁转换' : ('已改为' + this.convertLabel + '显示'));
+      await TextConvert.getInstance().setMode(r.mode, rm);
+      if (saved === CONVERT_AUTO) {
+        this.toast(r.mode === ChineseConvertMode.OFF
+          ? '已改为自动：' + r.reason
+          : '已改为自动：' + (r.mode === ChineseConvertMode.SIMPLIFIED ? '转简体' : '转繁体'));
+      } else {
+        this.toast(saved === ChineseConvertMode.OFF ? '已关闭简繁转换' : ('已改为' + this.convertLabel + '显示'));
+      }
     }).catch((e: Error): void => {
       Logger.i('简繁转换选择取消：' + e.message);
     });
@@ -666,9 +700,10 @@ struct SettingPage {
             .borderRadius(Dim.radius)
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
-            // 简繁转换（外观组第二张卡）：副标题第二句是固定口径说明，
-            // 摘要走 convertSub() —— 用 getter 传进 ManageRow，别传字符串快照
-            // （@Builder 形参是按值快照，词典异步读完后行内不会自己刷新）。
+            // 简繁转换（外观组第二张卡）：摘要走 convertSub() —— 用 getter 传进 ManageRow，
+            // 别传字符串快照（@Builder 形参是按值快照，词典异步读完后行内不会自己刷新）。
+            // s58 起摘要第二句随档位变：自动档写推断依据（「系统语言为简体中文…」），
+            // 实档写固定口径说明（「仅作用于界面显示，不参与搜索匹配」）。
             Column() {
               this.ManageRow('简繁转换',
                 (): string => {
@@ -737,13 +772,16 @@ struct SettingPage {
             // ---- 存储 ----
             this.SectionCard('存储')
             Column() {
-              this.ManageRow('图片缓存',
+              // s58 需求 2 + 用户复核：原「缓存管理」「图片缓存」两行都在讲缓存 ⇒ 合为一行。
+              // 占用数字（cacheSummary，含可重试失败态）并入摘要，点击进详情页（进页它会自己统计）。
+              this.ManageRow('缓存管理',
                 (): string => {
                   return this.cacheSummary();
                 },
                 false, (): void => {
-                  // 点按 = 用户显式重试 ⇒ 失败要把错因弹出来（fromTap）
-                  this.measureCache(true);
+                  router.pushUrl({ url: 'pages/CacheManagerPage' }).catch((err: Object): void => {
+                    Logger.ex('打开缓存管理页失败', err as Object);
+                  });
                 })
               // 第 5 条(1)：卡片底色与页面底色已有层次，不再画明显分割线，行距由 padding 提供
               this.ManageRow('清空图片缓存',
