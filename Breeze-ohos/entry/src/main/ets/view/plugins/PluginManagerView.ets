@@ -38,6 +38,7 @@ import { PluginAutoLoader, LoadOutcome } from '../../data/source/PluginAutoLoade
 import { SourceManager } from '../../data/source/SourceManager';
 import { SourceInfo } from '../../data/model/Models';
 import { deriveLocalUuid } from '../../util/PluginUuid';
+import { PluginIdentity } from '../../util/PluginIdentity';
 import { jparse, jstr, jnum, jbool, jarr } from '../../util/JsonUtil';
 import { util } from '@kit.ArkTS';
 import { Theme, Dim } from '../common/Theme';
@@ -885,6 +886,13 @@ export struct PluginManagerView {
       this.lastError = this.errBrief(e as Object);
     }
     let recs: PluginRecord[] = await PluginStore.loadAll(this.ctx());
+    // s57（2026-12-01）插件身份收敛：把 s57 之前落盘的 `<前段>-<版本>.bundle.cjs` 记录改成稳定身份
+    // （文件名 / uuid / 图源 / config 桶一起换）。放在最前 ⇒ 后面 shopMap 按文件名查、采纳未登记文件、
+    // 逐条装载用的都必须是收敛后的清单，否则会先把已删的旧文件又采纳成一条。
+    // 本进程只扫一轮（见 util/PluginIdentity 的 swept），不抛；迁过就重读一次清单。
+    if (await PluginIdentity.sweepRecords(this.ctx(), recs) > 0) {
+      recs = await PluginStore.loadAll(this.ctx());
+    }
     const shopMap: ShopMapEntry[] = await PluginStore.loadShopMap(this.ctx());
     const mapEntry: (f: string) => ShopMapEntry | null = (f: string): ShopMapEntry | null => {
       for (let m = 0; m < shopMap.length; m++) {
@@ -1284,6 +1292,10 @@ export struct PluginManagerView {
           await PluginStore.saveShopMap(this.ctx(), fname, it.uuid,
             jstr(o, 'name', it.name), jstr(o, 'version', it.version), it.iconUrl);
         }
+        // s57：老用户这一趟下载的新字节落在**稳定名**上，而清单里那条还指着旧的带版本文件名
+        // ⇒ 当场收敛（搬凭据 + 改名 + 删旧件），不然要等下一轮 refresh 才干净，
+        //   而且这一轮的「未登记文件」分支会先把旧文件当第二条采纳出来。
+        await PluginIdentity.convergeShopFile(this.ctx(), it.uuid);
         this.rows = [];
         await this.refresh();
         this.toast('已下载 ' + jstr(o, 'name', it.name) + ' v' + jstr(o, 'version', '')
@@ -1404,9 +1416,15 @@ export struct PluginManagerView {
         await PluginStore.saveShopMap(this.ctx(), fname, row.indexUuid,
           row.title, jstr(o, 'version', ''), row.iconUrl);
       }
-      if (row.uuid.length > 0 && fname.length > 0) {
+      // s57：新字节此刻已落在**稳定名**上 ⇒ 先把这条插件的旧命名记录收敛成稳定身份
+      // （凭据/设置搬进稳定桶 + 删掉旧的带版本文件与旧清单行），再把更新后的记录写在稳定 uuid 上。
+      // 顺序不能反：反过来会落出一条「旧 uuid + 新文件名」的错位记录，旧件也没人删。
+      await PluginIdentity.convergeShopFile(this.ctx(), row.indexUuid);
+      const effUuid: string = PluginIdentity.stableShopUuid(row.indexUuid).length > 0
+        ? PluginIdentity.stableShopUuid(row.indexUuid) : row.uuid;
+      if (effUuid.length > 0 && fname.length > 0) {
         const rec: PluginRecord = new PluginRecord();
-        rec.uuid = row.uuid;
+        rec.uuid = effUuid;
         rec.name = row.title;
         rec.localFile = fname;
         rec.version = jstr(o, 'version', '');
@@ -1417,11 +1435,11 @@ export struct PluginManagerView {
         await PluginStore.save(this.ctx(), rec);
       }
       let inMem: boolean = false;
-      if (row.uuid.length > 0) {
+      if (effUuid.length > 0) {
         try {
           const lst: string[] = await bundleList();
           for (let i = 0; i < lst.length; i++) {
-            if (lst[i] === row.uuid) {
+            if (lst[i] === effUuid) {
               inMem = true;
             }
           }
@@ -1431,9 +1449,11 @@ export struct PluginManagerView {
       }
       // G1 联动③：更新落盘后重载图源（内存里有 bundle ⇒ bundleLoadFromPath 覆盖装新文件；
       // 不在内存 ⇒ 懒装载下次自然取新文件）。失败仅提示，不影响"已落盘"事实。
+      // s57 补充：这一趟刚从旧身份收敛过来的插件，旧 bundle 已被卸掉 ⇒ inMem 自然是 false，
+      // 走下面「refresh 里自动装载」那一档文案，不是失败。
       let reloaded: boolean = false;
       if (inMem) {
-        reloaded = await PluginSourceRegistry.reloadOne(this.ctx(), row.uuid);
+        reloaded = await PluginSourceRegistry.reloadOne(this.ctx(), effUuid);
       }
       // 任务 A①：更新/重载完成后同样 bump（四回调各调一次；
       // 接收端按 id 序列去抖，集合没变时 bump 不会引发多余刷新）。

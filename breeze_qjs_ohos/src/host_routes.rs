@@ -50,9 +50,232 @@ struct HostCacheEntry {
     expires_at: Instant,
 }
 
-fn cache_cell() -> &'static Mutex<HashMap<String, HostCacheEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, HostCacheEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+// -------------------------------------------------- s57 落盘（写穿 JSON，语义与内存逐字一致）
+//
+// 为什么要落盘：JM 类插件把 jwt / device id / ua / `runtime:endpoints` 放在 cache 里，
+// 而这枚 HashMap 是进程内的 ⇒ 杀进程重开就全空，插件必须重跑主机发现（真机约 1.2 s，
+// 首页请求抢在它前面就直接 404）并重登。落盘后「同一枚 scoped 键在 TTL 内」的值能跨重启恢复，
+// 剩下的冷启动仍走插件自己的自愈腿（读落盘凭据 → POST /login）。
+//
+// 三条硬口径（守「所有插件都要能正常正确运行」）：
+//   1. **键空间与 TTL 一字不改**：盘的键仍是 `scoped_key(runtime,key)`，恢复时**仍按 30 分钟
+//      判过期**（盘上存的是「还剩多少毫秒」而不是绝对时间戳，读回时换算成 expires_at）。
+//      ⇒ 任何插件都不会拿到比今天更"新鲜"的值，自带过期的那几族（ehentai/bika/copy/JM resp）
+//        的自愈判删逻辑一行都不受影响。
+//   2. **`cache.set(key, null)` 仍是「存入 null」不是删除**（今日行为：存 null ⇒ get 返 null；
+//      若改成 remove 会让 get 落到调用方的 fallback，语义漂移）。删除只有 `cache.delete` 一条路。
+//   3. 落盘**尽力而为**：无 storage_root（首帧前）/ 序列化失败 / 写失败一律只 `note` 一行，
+//      内存路径照常工作 ⇒ 落盘坏最多退回今天的行为，不会把取数链拖挂。
+//
+// 装载时机 = `engine::init()` 里 `apply_storage_root` **之后**同步一次（`load_persisted()`），
+// **刻意不做惰性读盘**：惰性读盘必须"每个 cache_* 入口都调一次 + 一面 loaded 旗"，而任何一条
+// 忘接的入口就会把 delete 掉的键从旧盘复活（= 数据复活缺陷）。同步装载从结构上排除这类时序。
+// 也**不挂在 install() 里** —— install 早于根下发，那时 persist_path() 恒 None 会静默空转。
+//
+// 有界性（防盘无上限增长）：条数上限 PERSIST_MAX_KEYS，超限**整份丢弃**（下次成功写重建），
+// 并给每条目算进 value 长度上限（沿用 oversized 的 500KB 口径）。
+const CACHE_PERSIST_FILE: &str = "/plugins/.host_cache.json";
+const PERSIST_MAX_KEYS: usize = 512;
+/// 单条目 value 序列化后的字节上限（与 oversized 同口径，超它就不落盘）。
+const PERSIST_MAX_VALUE_BYTES: usize = HOST_CACHE_VALUE_MAX_BYTES;
+
+/// 内存 + 盘的联合表。`loaded` = 是否已经把盘装载进来（只装一次，见上）。
+struct HostCache {
+    entries: HashMap<String, HostCacheEntry>,
+    loaded: bool,
+}
+
+struct PersistEntry {
+    value: Value,
+    /// 落盘时刻剩余的存活毫秒数（读回时 now + 这个值 = expires_at）。
+    remaining_ms: u64,
+}
+
+fn persist_path() -> Option<String> {
+    let root = crate::engine::storage_root()?;
+    Some(format!("{root}{CACHE_PERSIST_FILE}"))
+}
+
+/// 读盘。**盘不可读一律降级为空表**（只 note 一行）—— 文件不存在 = 正常首次启动。
+fn read_persisted() -> Vec<(String, PersistEntry)> {
+    match persist_path() {
+        Some(p) => read_persisted_at(&p),
+        None => Vec::new(),
+    }
+}
+
+/// 路径参数化的一层（单测直接给临时目录，不碰进程级 storage_root）。
+fn read_persisted_at(path: &str) -> Vec<(String, PersistEntry)> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    let parsed: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::engine::note(&format!("cache persist parse failed: {e}"));
+            return Vec::new();
+        }
+    };
+    let Some(obj) = parsed.as_object() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PersistEntry)> = Vec::with_capacity(obj.len());
+    for (k, v) in obj {
+        let remaining_ms = v.get("r").and_then(Value::as_u64).unwrap_or(0);
+        if remaining_ms == 0 {
+            continue; // 已过期：不装载（装载后读时仍会再判一次 TTL，这里只是省内存）
+        }
+        let Some(value) = v.get("v").cloned() else {
+            continue;
+        };
+        out.push((k.clone(), PersistEntry { value, remaining_ms }));
+    }
+    out
+}
+
+/// 把盘上的条目灌进内存表（内存里已有的不覆盖）。幂等：`loaded` 已置位就直接返回 0。
+/// 返回真正装载进来的条数（诊断用）。
+///
+/// 调用点**必须在 `engine::apply_storage_root` 之后** —— 根没落之前 `persist_path()` 恒 None，
+/// 装载会静默空转（`install()` 比根更早跑，所以不能挂在 install 里）。
+pub fn load_persisted() -> usize {
+    {
+        let guard = match cache_cell().lock() {
+            Ok(g) => g,
+            Err(_) => return 0,
+        };
+        if guard.loaded {
+            return 0;
+        }
+    }
+    let persisted = read_persisted();
+    let mut guard = match cache_cell().lock() {
+        Ok(g) => g,
+        Err(_) => return 0,
+    };
+    guard.loaded = true;
+    let restored = apply_persisted(&mut guard, &persisted, Instant::now());
+    if restored > 0 {
+        crate::engine::note(&format!("cache persist restored: {restored}"));
+    }
+    restored
+}
+
+/// 把盘上的条目并进内存表，**内存里已有的一律不覆盖**（那可能是本次会话更新的写，
+/// 包括 `cache.delete` 之后的缺席 —— 缺席不是条目，所以删除不会被旧盘复活：delete 走的是
+/// 「整份重写盘」，盘上也不再有它）。拆成纯函数是为了单测能直接喂构造的盘表，
+/// 不碰进程级 cache_cell/STORAGE_ROOT（那两枚被多个测试共享，并行会互踩）。
+fn apply_persisted(
+    cache: &mut HostCache,
+    persisted: &[(String, PersistEntry)],
+    base: Instant,
+) -> usize {
+    let mut restored = 0usize;
+    for (k, e) in persisted {
+        if cache.entries.contains_key(k) {
+            continue;
+        }
+        cache.entries.insert(
+            k.clone(),
+            HostCacheEntry {
+                value: e.value.clone(),
+                expires_at: base + Duration::from_millis(e.remaining_ms),
+            },
+        );
+        restored += 1;
+    }
+    restored
+}
+
+/// 把内存表快照成待落盘 JSON（只留未过期 + 单条目大小合规的）。拆出来是为了能单测。
+fn persist_snapshot(cache: &HostCache) -> serde_json::Map<String, Value> {
+    let now = Instant::now();
+    let mut obj: serde_json::Map<String, Value> = serde_json::Map::new();
+    for (k, e) in cache.entries.iter() {
+        if e.expires_at <= now {
+            continue;
+        }
+        let bytes = match serde_json::to_vec(&e.value) {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        if bytes.len() > PERSIST_MAX_VALUE_BYTES {
+            continue;
+        }
+        obj.insert(
+            k.clone(),
+            json!({
+                "v": e.value,
+                "r": (e.expires_at - now).as_millis() as u64,
+            }),
+        );
+    }
+    obj
+}
+
+/// 序列化 + 落盘（含目录兜底）。返回 Err(错误文本) 供调用方 note。
+fn write_persisted_at(path: &str, obj: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let text = serde_json::to_string(&Value::Object(obj.clone()))
+        .map_err(|e| format!("serialize failed: {e}"))?;
+    // 目录可能还没建（首次下载之前 plugins/ 不存在）；mkdir 失败交给下面的 write 报错。
+    if let Some(dir) = path.rfind('/').map(|i| &path[..i]) {
+        if !dir.is_empty() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    }
+    std::fs::write(path, text).map_err(|e| format!("write failed: {e}"))
+}
+
+/// 把当前**未过期**条目写穿到盘。失败只 note（尽力而为）。调用方必须已持 cache 锁。
+///
+/// 刻意**不做节流/去抖**：登录链的收尾就是最后几次 `cache.set`，节流会把"用户刚登完就杀掉
+/// 进程"这最该保住的一次写丢掉 = 直接废掉本特性的目的。写失败只影响下次冷启的预热，
+/// 不影响本次取数（内存路径已经生效）。
+///
+/// **`loaded` 闸门（必须已读过盘才允许写）**：这条同时挡掉两类危害 ——
+///   ① 顺序危害：万一有 cache 写发生在装载之前，那一次写会把旧盘整份覆盖掉（装载没读到、
+///      盘上却被清空）；闸门让"读"恒在"写"之前。
+///   ② 测试危害：宿主 `cargo test --lib` 不跑 `engine::init`，装载永不发生 ⇒ 既有 cache 单测
+///      不会真往盘上写（否则会以 STORAGE_ROOT 那个 `/data/storage/...` 路径在宿主机盘根建目录）。
+fn persist_locked(cache: &HostCache) {
+    if !cache.loaded {
+        return;
+    }
+    let Some(path) = persist_path() else {
+        return; // 无根 = 首帧前，静默跳过（不算异常，避免刷屏）
+    };
+    persist_locked_at(cache, &path);
+}
+
+/// 路径参数化的一层（单测直接给临时路径，不碰进程级 storage_root）。
+/// 返回真正写出去的条数（超限丢弃时返回 0）。
+fn persist_locked_at(cache: &HostCache, path: &str) -> usize {
+    let obj = persist_snapshot(cache);
+    if obj.len() > PERSIST_MAX_KEYS {
+        // 超限：整份丢弃（下次成功写重建）。宁可不持久化，也不无界增长。
+        crate::engine::note(&format!(
+            "cache persist skipped: {} keys > {PERSIST_MAX_KEYS}",
+            obj.len()
+        ));
+        let _ = std::fs::remove_file(path);
+        return 0;
+    }
+    match write_persisted_at(path, &obj) {
+        Ok(_) => obj.len(),
+        Err(e) => {
+            crate::engine::note(&format!("cache persist {e}"));
+            0
+        }
+    }
+}
+
+fn cache_cell() -> &'static Mutex<HostCache> {
+    static CACHE: OnceLock<Mutex<HostCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HostCache {
+        entries: HashMap::new(),
+        loaded: false,
+    }))
 }
 
 /// 与上游 `scoped_route_key` 逐字一致（mod.rs:337）：`{runtime}::{key}`。
@@ -75,6 +298,7 @@ fn fresh(value: Value) -> HostCacheEntry {
 
 /// 上游 handle_cache_get（mod.rs:366-380）：命中返原值，未命中返 args[1] 兜底（缺省 null）。
 /// 偏差 3：命中前先判 TTL（上游靠 ticker，我们惰性清）。
+/// 读路径**不写盘**（含清过期条目）：盘的收敛交给下一次写，读保持零 IO 成本。
 fn cache_get(runtime: &str, args: &[Value]) -> Result<Value, anyhow::Error> {
     let key = args
         .first()
@@ -86,11 +310,11 @@ fn cache_get(runtime: &str, args: &[Value]) -> Result<Value, anyhow::Error> {
         .lock()
         .map_err(|_| anyhow!("cache lock poisoned"))?;
     let now = Instant::now();
-    match guard.get_mut(&scoped) {
+    match guard.entries.get_mut(&scoped) {
         Some(entry) if entry.expires_at > now => Ok(entry.value.clone()),
         Some(_) => {
             // 已过期：清掉并走 fallback（与上游 ticker 收敛后的行为一致）
-            guard.remove(&scoped);
+            guard.entries.remove(&scoped);
             Ok(fallback)
         }
         None => Ok(fallback),
@@ -98,6 +322,7 @@ fn cache_get(runtime: &str, args: &[Value]) -> Result<Value, anyhow::Error> {
 }
 
 /// 上游 handle_cache_set（mod.rs:382-404）：超限**静默 false**（只 warn，不抛）。
+/// s57：成功写入后写穿到盘（`null` 也照存，见文件头口径 2）。
 fn cache_set(runtime: &str, args: &[Value]) -> Result<Value, anyhow::Error> {
     let key = args
         .first()
@@ -111,10 +336,13 @@ fn cache_set(runtime: &str, args: &[Value]) -> Result<Value, anyhow::Error> {
         ));
         return Ok(json!(false));
     }
-    cache_cell()
+    let mut guard = cache_cell()
         .lock()
-        .map_err(|_| anyhow!("cache lock poisoned"))?
+        .map_err(|_| anyhow!("cache lock poisoned"))?;
+    guard
+        .entries
         .insert(scoped_key(runtime, key), fresh(value));
+    persist_locked(&guard);
     Ok(json!(true))
 }
 
@@ -133,19 +361,23 @@ fn cache_set_if_absent(runtime: &str, args: &[Value]) -> Result<Value, anyhow::E
         .lock()
         .map_err(|_| anyhow!("cache lock poisoned"))?;
     let expired = guard
+        .entries
         .get(&scoped)
         .map(|e| e.expires_at <= Instant::now())
         .unwrap_or(false);
     if expired {
-        guard.remove(&scoped);
+        guard.entries.remove(&scoped);
     }
-    let updated = match guard.entry(scoped) {
+    let updated = match guard.entries.entry(scoped) {
         std::collections::hash_map::Entry::Vacant(e) => {
             e.insert(fresh(value));
             true
         }
         std::collections::hash_map::Entry::Occupied(_) => false,
     };
+    if updated {
+        persist_locked(&guard);
+    }
     Ok(json!(updated))
 }
 
@@ -164,25 +396,32 @@ fn cache_compare_and_set(runtime: &str, args: &[Value]) -> Result<Value, anyhow:
     let mut guard = cache_cell()
         .lock()
         .map_err(|_| anyhow!("cache lock poisoned"))?;
-    let updated = match guard.get_mut(&scoped) {
+    let updated = match guard.entries.get_mut(&scoped) {
         Some(entry) if entry.value == expected && entry.expires_at > Instant::now() => {
             *entry = fresh(next);
             true
         }
         _ => false,
     };
+    if updated {
+        persist_locked(&guard);
+    }
     Ok(json!(updated))
 }
 
+/// s57：删除同时落盘（否则冷启会被旧盘复活 —— 这是登出/清缓存的正确性关键）。
 fn cache_delete(runtime: &str, args: &[Value]) -> Result<Value, anyhow::Error> {
     let key = args
         .first()
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("cache.delete 参数无效: 缺少 key"))?;
-    let removed = cache_cell()
+    let mut guard = cache_cell()
         .lock()
-        .map_err(|_| anyhow!("cache lock poisoned"))?
-        .remove(&scoped_key(runtime, key));
+        .map_err(|_| anyhow!("cache lock poisoned"))?;
+    let removed = guard.entries.remove(&scoped_key(runtime, key));
+    if removed.is_some() {
+        persist_locked(&guard);
+    }
     Ok(json!(removed.is_some()))
 }
 
@@ -378,6 +617,122 @@ mod tests {
         assert!(cache_get("rt4", &[]).is_err());
         assert!(cache_set("rt4", &[json!(123)]).is_err());
         assert!(cache_delete("rt4", &[]).is_err());
+    }
+
+    // ------------------------------------------------ s57 落盘层单测
+    // 口径：**只测纯函数 + 临时路径**，绝不碰进程级 cache_cell / STORAGE_ROOT（那两枚被上面
+    // 几枚测试共享，cargo 默认并行会互踩；engine.rs 那三枚 jail 测试已经因此顺序相关）。
+
+    fn s57_cache() -> HostCache {
+        HostCache { entries: HashMap::new(), loaded: true }
+    }
+
+    /// 宿主临时目录下的独立路径（正斜杠 ⇒ 顺带覆盖 write 侧的目录兜底分支）。
+    fn s57_path(tag: &str) -> String {
+        let base = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+        format!("{base}/breeze-ohos-s57-{tag}-{}/plugins/.host_cache.json", crate::engine::next_id())
+    }
+
+    #[test]
+    fn persist_round_trip_keeps_value_types_and_ttl_relative() {
+        let path = s57_path("roundtrip");
+        let mut cache = s57_cache();
+        cache.entries.insert("rt::runtime:endpoints".to_string(), HostCacheEntry {
+            value: json!({ "apiBaseUrl": "https://jm.test", "updatedAt": 1 }),
+            expires_at: Instant::now() + Duration::from_secs(600),
+        });
+        cache.entries.insert("rt::auth.jwt".to_string(), HostCacheEntry {
+            value: json!("tok"),
+            expires_at: Instant::now() + Duration::from_secs(60),
+        });
+        // 已过期条目不得落盘（否则过期值会在每次重启后复活一次）
+        cache.entries.insert("rt::dead".to_string(), HostCacheEntry {
+            value: json!("gone"),
+            expires_at: Instant::now() - Duration::from_secs(1),
+        });
+        assert_eq!(persist_locked_at(&cache, &path), 2, "过期条目不得落盘");
+
+        let read = read_persisted_at(&path);
+        assert_eq!(read.len(), 2);
+        let mut restored = s57_cache();
+        assert_eq!(apply_persisted(&mut restored, &read, Instant::now()), 2);
+        let v = &restored.entries["rt::runtime:endpoints"].value;
+        assert!(v.is_object(), "对象值必须原样恢复成对象（插件 obj.xxx 才取得到）");
+        assert_eq!(v["apiBaseUrl"].as_str(), Some("https://jm.test"));
+        assert_eq!(restored.entries["rt::auth.jwt"].value, json!("tok"));
+        // 盘上存的必须是「还剩多少毫秒」而不是绝对时间戳 ⇒ 喂一个过去的 base 就该得到已过期条目
+        let past = Instant::now() - Duration::from_secs(3600);
+        let mut stale = s57_cache();
+        apply_persisted(&mut stale, &read, past);
+        let now = Instant::now();
+        assert!(
+            stale.entries.values().all(|e| e.expires_at <= now),
+            "TTL 必须相对装载时刻起算（存绝对时间戳会一次不过期、一次秒过期两种错法）"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn persist_keeps_null_value_semantics_and_memory_wins_over_disk() {
+        let path = s57_path("null-and-precedence");
+        let mut cache = s57_cache();
+        // example 插件 clearPluginCache 走的就是 cache.set(key, null) ⇒ null 必须能落盘并原样回来
+        cache.entries.insert("rt::resp:/x".to_string(), HostCacheEntry {
+            value: Value::Null,
+            expires_at: Instant::now() + Duration::from_secs(300),
+        });
+        cache.entries.insert("rt::keep".to_string(), fresh(json!("from_disk")));
+        assert_eq!(persist_locked_at(&cache, &path), 2);
+        let read = read_persisted_at(&path);
+        let nulls: Vec<&String> = read.iter()
+            .filter(|(_, e)| e.value.is_null())
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(nulls, vec!["rt::resp:/x"], "null 不得被当成缺失丢掉（= 删除语义漂移）");
+
+        // 内存优先：本次会话已写过/改过的键，盘不得覆盖
+        let mut mem = s57_cache();
+        mem.entries.insert("rt::keep".to_string(), fresh(json!("from_memory")));
+        assert_eq!(apply_persisted(&mut mem, &read, Instant::now()), 1);
+        assert_eq!(mem.entries["rt::keep"].value, json!("from_memory"), "盘不得覆盖内存里更新的写");
+        assert!(mem.entries.contains_key("rt::resp:/x"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn persist_bounds_keys_and_drops_oversized_value() {
+        let path = s57_path("bounds");
+        let mut cache = s57_cache();
+        cache.entries.insert("rt::big".to_string(), HostCacheEntry {
+            value: json!("x".repeat(PERSIST_MAX_VALUE_BYTES + 8)),
+            expires_at: Instant::now() + Duration::from_secs(300),
+        });
+        // 单条目超上限：整份仍要写出（只丢这一条），因为 cache_set 那层已拦 oversized，
+        // 这条只是兜底（防止未来有人绕过 cache_set 直接塞表）。
+        assert_eq!(persist_locked_at(&cache, &path), 0, "超上限的单条目不得落盘");
+        assert_eq!(read_persisted_at(&path).len(), 0);
+
+        let mut many = s57_cache();
+        for i in 0..=PERSIST_MAX_KEYS {
+            many.entries.insert(format!("rt::k{i}"), fresh(json!(i)));
+        }
+        assert_eq!(
+            persist_locked_at(&many, &path),
+            0,
+            "条数超 PERSIST_MAX_KEYS 必须整份丢弃（宁可不持久化，也不让盘无上限增长）"
+        );
+        assert!(!std::path::Path::new(&path).exists(), "整份丢弃时必须把旧盘一起删掉，避免半新半旧");
+    }
+
+    #[test]
+    fn persist_unreadable_or_corrupt_file_degrades_to_empty() {
+        let path = s57_path("corrupt");
+        std::fs::create_dir_all(path.rsplit_once('/').unwrap().0).unwrap();
+        std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(read_persisted_at(&path).len(), 0, "坏盘必须降级为空表，不得让 init 失败");
+        std::fs::write(&path, b"[1,2,3]").unwrap();
+        assert_eq!(read_persisted_at(&path).len(), 0, "顶层不是对象一律忽略");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

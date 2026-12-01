@@ -46,7 +46,8 @@ import {
   LoginResult
 } from '../data/source/PluginLogin';
 import { WebLoginParams } from '../data/source/WebLogin';
-import { PluginStore, PluginRecord } from '../util/PluginStore';
+import { PluginStore, PluginRecord, ShopMapEntry } from '../util/PluginStore';
+import { PluginIdentity } from '../util/PluginIdentity';
 import { PluginSourceRegistry } from '../data/source/PluginSourceRegistry';
 import { PluginImageOps } from '../data/source/PluginImageOps';
 import { FeatureDiag } from '../util/FeatureDiag';
@@ -757,6 +758,28 @@ struct PluginSettingsPage {
 
   private absPath(): string {
     return this.ctx().filesDir + '/plugins/' + this.localFile;
+  }
+
+  /**
+   * s57：从商店映射里取某落盘文件名对应的图标地址（图标只有这一份来源，且它是**按文件名**存的）。
+   * 更新改了落盘名 ⇒ 必须先从旧名那条里把图标捞出来，再随新名重新落一条，否则图标当场消失。
+   * 不抛（读不到给空串 = 维持占位图，与改前的老数据表现一致）。
+   */
+  private async iconOfShopMap(fileName: string): Promise<string> {
+    if (fileName.length === 0) {
+      return '';
+    }
+    try {
+      const map: ShopMapEntry[] = await PluginStore.loadShopMap(this.ctx());
+      for (let i = 0; i < map.length; i++) {
+        if (map[i].file === fileName) {
+          return map[i].iconUrl;
+        }
+      }
+    } catch (e) {
+      // 读映射失败按无图标处理
+    }
+    return '';
   }
 
   /**
@@ -1605,6 +1628,48 @@ struct PluginSettingsPage {
         errLog('[PluginSettings] installLatest', rawErr);
         this.toast(errBriefForScreen(rawErr, '更新失败，请稍后重试'));
         return;
+      }
+      // s57：新字节已落在**稳定名**上 ⇒ 先把这条插件的旧命名记录收敛成稳定身份（凭据/设置搬进
+      // 稳定桶 + 卸旧装载 + 删旧文件与旧清单行），再把更新后的版本信息写在稳定 uuid 的记录上，
+      // 并把本页的 uuid/localFile 换成稳定身份 —— 不换的话下面的 reload() 会拿旧装载名去装载
+      // 一个已被删掉的文件 = 当场「插件装载失败」。
+      const parts: string[] = jstr(o, 'savedTo', '').split('/');
+      const fname: string = parts.length > 0 ? parts[parts.length - 1] : '';
+      // 收敛会删掉旧文件名 ⇒ 图标只存在旧文件名那条映射里，必须先把旧名记下再取
+      const oldFile: string = this.localFile;
+      await PluginIdentity.convergeShopFile(this.ctx(), indexUuid);
+      const stableUuid: string = PluginIdentity.stableShopUuid(indexUuid);
+      const effUuid: string = stableUuid.length > 0 ? stableUuid : this.uuid;
+      if (fname.length > 0) {
+        const after: PluginRecord[] = await PluginStore.loadAll(this.ctx());
+        let mine: PluginRecord = new PluginRecord();
+        let found: boolean = false;
+        for (let i = 0; i < after.length; i++) {
+          if (after[i].uuid === effUuid) {
+            mine = after[i];
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          // 收敛没接上（比如这条记录本来就没登记 indexUuid）⇒ 按稳定身份新建一条
+          mine.uuid = effUuid;
+          mine.name = this.displayName;
+          mine.enabled = true;
+          mine.indexUuid = indexUuid;
+        }
+        mine.localFile = fname;
+        mine.version = ver;
+        mine.sourceUrl = 'github-release:' + jstr(o, 'asset', '');
+        mine.sha256 = jstr(o, 'sha256', '');
+        await PluginStore.save(this.ctx(), mine);
+        // 商店映射按落盘文件名存名字/图标 ⇒ 文件名换了必须跟着补一条（图标沿用旧文件名那条里存的）
+        await PluginStore.saveShopMap(this.ctx(), fname, indexUuid,
+          mine.name.length > 0 ? mine.name : this.displayName, ver, await this.iconOfShopMap(oldFile));
+      }
+      if (effUuid !== this.uuid) {
+        this.uuid = effUuid;
+        this.localFile = fname;
       }
       // installLatest 落盘不自动装载 ⇒ 重新装载本 uuid 才生效
       await PluginSourceRegistry.reloadOne(this.ctx(), this.uuid);

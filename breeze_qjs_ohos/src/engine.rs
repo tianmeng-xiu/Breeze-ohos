@@ -137,7 +137,8 @@ fn install_tls_provider() {
 /// init 时把这个根注入成 `globalThis.__BREEZE_PLUGIN_ROOT`，bundle 只在它下面拼路径。
 static STORAGE_ROOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
-fn storage_root() -> Option<String> {
+/// `pub(crate)`：host_routes 的 cache 落盘要用同一枚根（只有这一处跨模块消费者）。
+pub(crate) fn storage_root() -> Option<String> {
     STORAGE_ROOT
         .get_or_init(|| Mutex::new(None))
         .lock()
@@ -192,6 +193,11 @@ pub fn init(fs: bool, storage_root: Option<String>) -> Result<String, String> {
             // 已就绪也要重新下发根：ArkTS 侧getContext 可能变化（或首帧没传成功）。
             let msg = apply_storage_root(storage_root.as_deref());
             note(&msg);
+            // s57：根刚落（首帧可能没传成功）⇒ 补一次 cache 落盘装载（幂等，loaded 已置则 0）。
+            note(&format!(
+                "cache persist load(reattach): {}",
+                crate::host_routes::load_persisted()
+            ));
             return Ok("ok".to_string());
         }
     }
@@ -209,7 +215,13 @@ pub fn init(fs: bool, storage_root: Option<String>) -> Result<String, String> {
     *slot = Some(Arc::clone(&engine));
     drop(slot);
     let root_msg = apply_storage_root(storage_root.as_deref());
-    note(&format!("engine init ok (fs={fs}) | {root_msg}"));
+    // s57：**必须在 apply_storage_root 之后**（根没落之前 persist_path() 恒 None，装载会静默空转）。
+    // 这一次同步装载让插件在 init 里第一次 cache.get('runtime:endpoints') 就能看到上次会话的端点池，
+    // 而不必重跑 ~1.2 s 的主机发现（首页请求抢跑撞死域 404 的那条链就是这么来的）。
+    let restored = crate::host_routes::load_persisted();
+    note(&format!(
+        "engine init ok (fs={fs}) | {root_msg} | cachePersistRestored={restored}"
+    ));
     Ok("ok".to_string())
 }
 
@@ -648,12 +660,26 @@ pub(crate) fn next_id() -> u64 {
 mod tests {
     use super::*;
 
+    /// 下面三条 jail 测试共用**进程级**的 `STORAGE_ROOT`（一枚 `OnceLock<Mutex<Option<String>>>`），
+    /// 而 `jail_requires_root` 会把根置回 None ⇒ 并行跑时它会和另两条抢同一枚全局表，
+    /// 表现 = `jail_accepts_only_children_of_root` 在"根已被置 None"的状态下断言而假失败。
+    /// 基线取证（HEAD 版 engine.rs/host_routes.rs，**未含 s57 改动**）：`cargo test --lib` 连跑 6 次
+    /// = 4 次 FAILED / 2 次 ok，而 `-- --test-threads=1` 恒 ok ⇒ 属**既有 flake**，与 cache 落盘无关。
+    /// 正解 = 让这三条串行（只加测试内的一枚锁，不改生产代码里根表的语义与生命周期）。
+    static ROOT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn root_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        // poisoned 也照拿：前一条断言失败不该把后两条一起变成不可运行。
+        ROOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn set_root(root: &str) {
         *STORAGE_ROOT.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(root.to_string());
     }
 
     #[test]
     fn jail_accepts_only_children_of_root() {
+        let _g = root_test_guard();
         set_root("/data/storage/el2/base/haps/entry/files");
         let ok = [
             "/data/storage/el2/base/haps/entry/files/plugins/a.cjs",
@@ -672,6 +698,7 @@ mod tests {
 
     #[test]
     fn jail_rejects_escapes_and_lookalikes() {
+        let _g = root_test_guard();
         set_root("/data/storage/el2/base/haps/entry/files");
         let bad = [
             "plugins/a.cjs",                                              // 相对路径
@@ -689,6 +716,8 @@ mod tests {
 
     #[test]
     fn jail_requires_root() {
+        // 这条就是上面注释里说的"抢根"源头（它把根置回 None），必须同锁串行。
+        let _g = root_test_guard();
         *STORAGE_ROOT.get_or_init(|| Mutex::new(None)).lock().unwrap() = None;
         assert!(jail_path("/data/storage/el2/base/haps/entry/files/a.cjs").is_err());
     }

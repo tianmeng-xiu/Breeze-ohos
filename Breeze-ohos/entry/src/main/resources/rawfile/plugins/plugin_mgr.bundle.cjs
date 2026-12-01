@@ -1,6 +1,7 @@
 /*
  * Breeze 宿主自有载荷：插件管理器（plugin_mgr.bundle.cjs）
  * v1.1.0  SRC=plugin-mgr-0002  (2026-11-09)
+ * v1.4.0  SRC=plugin-mgr-0005  (2026-12-01)
  *
  * v1.0.0 -> v1.1.0 修的是真机「下载全部 HTTP 403」（用户 s5e 反馈）：
  *   根因（已取证）：installLatest 第一步打 https://api.github.com/repos/<repo>/releases/latest，
@@ -43,7 +44,9 @@
  *       下载有序回退（v1.2.0）：npm CDN（registry latest -> release tag -> latest 别名）-> npm tarball
  *       -> release 资产代理 -> release 资产直链 -> npm CDN(清单声明版本)；release 取不到（含 404 =
  *       该仓库压根没有 Release）不再截断链路，继续往 npm 系走；
- *       落盘 <root>/plugins/<uuid前段>-<tag>.bundle.cjs，只下载不装载（装载/登记归 ArkTS）。
+ *       落盘 <root>/plugins/<uuid前段>.bundle.cjs（s57 起**不带版本段**，同名覆盖写），只下载不装载
+ *       （装载/登记归 ArkTS）。旧命名 <uuid前段>-<tag>.bundle.cjs 的遗留件由 ArkTS 侧
+ *       util/PluginIdentity.ets 在新字节落盘后收敛（搬 config 桶 → 卸内存 → 摘图源 → 删文件 → 删清单行）。
  * 超时红线：Rust CALL_TIMEOUT 30s ⇒ 所有多源循环共用一个 26s 预算（DL_BUDGET_MS），
  * 预算耗尽立即停止换源并在 err 里标 'budget-exhausted'，绝不让 fnPath 超时被 Rust 掐死。
  *
@@ -70,13 +73,29 @@
  *   三、releaseLatest(repo, npmVer) 在已拿到 npm/索引版本时跳过 releases/latest 那次 API 往返（真机 gh-proxy
  *   不通时这 10s 正是「下载失败」本身），改为用胜出版本自拼 asset 兜底；
  *   四、checkUpdates 同口径（npmName 非空先查 npm，tag 仅在 npm 不可用时报出），新增 verWarn 出口字段。
- *   刻意保留：SEED 兜底路径照旧查 release（离线快照里压根没有 npmName 字段，:90-110）；
+  *   刻意保留：SEED 兜底路径照旧查 release（离线快照里压根没有 npmName 字段，:90-110）；
  *             pickAsset 只吃 .cjs 不吃 .cjs.br（运行时没有 brotli 解码能力，上游有）；sha256 自算保留（上游 lib/ 零命中，我方更严）。
+ *
+ * v1.3.0 -> v1.4.0（2026-12-01，s57「插件身份跨版本稳定」）改的是真机「更新完就得重新登录 / 列表里变两条」
+ *   （用户 2026-11-30 report 两条主诉，同一根因）：
+ *   根因：v1.3.0 及以前 installLatest 按 `<索引uuid前段>-<版本>.bundle.cjs` 落盘 ⇒ 版本号进文件名
+ *   ⇒ ArkTS 侧 deriveLocalUuid 把版本烘进装载名(uuid) ⇒ 而 s19 起的 scoped bridge 拿装载名当插件身份
+ *   带进 args[0]（breeze_qjs_ohos/src/host_bridge.rs encode_input）⇒ 一更新就换 uuid ⇒
+ *   config 桶名与 scoped cache 前缀一起换 = 新装载读不到 auth.account/auth.password（init 打
+ *   「skip login: no credentials」，静默未登录），jwt/device/ua/runtime:endpoints 同时作废；
+ *   旧文件又无人删 ⇒ 插件页「未登记文件」分支把它采纳成第二条。DB manga.source_id / progress.source_id、
+ *   书架存活判定、图源启用开关、上次图源记忆也全按 sourceId 存，一并变孤儿。
+ *   改法（只此一行）：落盘名去版本段 ⇒ 同名覆盖写。uuid 恒定之后 bundle_load 的整体替换语义天然生效
+ *   （engine.rs bundle_load），适配器那套构造期冻结的 localFile/absPath 与 reloadOne 全不用动。
+ *   前缀撞名风险已实测排除：索引 21 枚的 8 位前段两两不同（_tmp/s57/prefix.cjs）。
+ *   存量旧命名件的收敛不在本载荷里做（它只做下载），由 ArkTS 侧 util/PluginIdentity.ets 负责：
+ *   它按 indexUuid 现算同一个稳定名比对清单，把旧记录改名 + 把凭据桶并进稳定桶
+ *   （util/BreezeHost.migrateConfigBucket，只搬不删、只补新桶缺的键）+ 删旧件删旧行。
  */
 'use strict';
 (function () {
-  var SRC = 'plugin-mgr-0004';
-  var VERSION = '1.3.0';
+  var SRC = 'plugin-mgr-0005';
+  var VERSION = '1.4.0';
 
   // —— 端点（全部照抄上游 Flutter 在用的、且本机 curl 逐条实测过的那批）——
   var INDEX_URL = 'https://raw.githubusercontent.com/breeze-project-org/Breeze-plugin-list/main/plugins_data.json';
@@ -637,7 +656,13 @@
       if (!fs || !fs.promises) { out.err = 'no-fs'; return out; }
       var dir = root + '/plugins';
       try { await fs.promises.mkdir(dir, { recursive: true }); } catch (e) { if (!e || e.code !== 'EEXIST') throw e; }
-      var fname = safeName(uuid.split('-')[0]) + '-' + safeName(tag) + '.bundle.cjs';
+      // s57（2026-12-01）落盘名**去掉版本段**：版本进文件名 ⇒ deriveLocalUuid 把版本烘进 uuid
+      // ⇒ s19 起的 scoped bridge 拿装载名当插件身份（args[0]）⇒ 一更新就换 uuid ⇒ config 桶名与
+      // scoped cache 前缀一起换 = 用户看到的「更新完就得重新登录」；且旧文件无人删，被插件页
+      // 「未登记文件」分支采纳成第二条。同名覆盖写之后 uuid 恒定；bundle_load 是整体替换语义，
+      // 所以「更新」天然生效，适配器那套构造期冻结的 localFile/absPath 也不用动。
+      // 与 ArkTS 侧 util/PluginIdentity.ets 的 stableShopFile() 同源 ⇒ 两边算出的文件名逐字相同。
+      var fname = safeName(uuid.split('-')[0]) + '.bundle.cjs';
       var path = dir + '/' + fname;
       // 二进制写路径尚未真机验证；文本写路径 S4 probeFiles 已验证 ⇒ 先按字节写，失败按 UTF-8 回退，
       // 并把走了哪条路记进 writeMode，真机日志一眼可见。

@@ -521,6 +521,65 @@ export class BreezeHost {
     return JSON.parse('{}');
   }
 
+  /**
+   * s57（2026-12-01）一次性搬桶：把「同一插件旧装载名」的 config 桶并进「稳定装载名」的新桶。
+   * 为什么需要它：商店落盘名过去内嵌版本号 ⇒ 更新 = 换 uuid = 换 scoped 桶名 ⇒ auth.account /
+   * auth.password 这类凭据键就此失联，插件 init 读不到凭据只能静默「未登录」。落盘名去版本段之后
+   * 老用户盘上仍存在旧命名的那一版（桶名带版本），不搬一次就永远登不回来。
+   * 三条硬口径（都是「反向掉登录」的防线）：
+   *  ① **只搬不删** —— 旧桶原样留着，用户回滚或本功能出问题时数据还在；
+   *  ② **只在新桶缺该键时写** —— 新桶已有的值绝不被旧桶冲掉（否则一次误判就把新登录态覆盖没了）；
+   *  ③ 只认「自己 JSON.parse 出来的对象」，两侧任一枚形态非法都按空桶处理（与 legacyConfigBucket
+   *     / readBucket 同一容错口径），不抛。
+   * 与 data/source/PluginSettings.ets:243-268「跨插件绝不搬凭据」不冲突：那是**不同插件**之间，
+   * 这里是同一插件跨版本（身份由 indexUuid 判定），搬的就是它自己的东西。
+   * 返回实际搬入的键数（0 = 无需搬或两侧皆空）。
+   */
+  static async migrateConfigBucket(context: common.Context, fromRuntime: string, toRuntime: string): Promise<number> {
+    if (fromRuntime.length === 0 || toRuntime.length === 0 || fromRuntime === toRuntime) {
+      return 0;
+    }
+    try {
+      const opt: preferences.Options = { name: PREF_NAME };
+      const p: preferences.Preferences = preferences.getPreferencesSync(context, opt);
+      const from: ESObject = BreezeHost.parseBucket(String(p.getSync(fromRuntime, '{}')));
+      const to: ESObject = BreezeHost.parseBucket(String(p.getSync(toRuntime, '{}')));
+      const keys: string[] = Object.keys(from);
+      let moved: number = 0;
+      for (let i = 0; i < keys.length; i++) {
+        const k: string = keys[i];
+        if (jhas(to, k)) {
+          continue;
+        }
+        to[k] = from[k];
+        moved++;
+      }
+      if (moved === 0) {
+        return 0;
+      }
+      await p.put(toRuntime, JSON.stringify(to));
+      await p.flush();
+      Logger.i('plugin_config 桶已搬迁 ' + fromRuntime + ' -> ' + toRuntime + '：新增 ' + moved + ' 键');
+      return moved;
+    } catch (e) {
+      Logger.w('plugin_config 桶搬迁失败（忽略）');
+      return 0;
+    }
+  }
+
+  /** 桶文本 → 对象；非对象/坏 JSON 一律新建空对象（绝不回共享哨兵，调用方要往返回值上写键）。 */
+  private static parseBucket(text: string): ESObject {
+    try {
+      const parsed: ESObject = JSON.parse(text);
+      if (parsed !== null && parsed !== undefined && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return BreezeHost.healBucket(parsed);
+      }
+    } catch (err) {
+      Logger.w('plugin_config 桶内容非法，按空桶处理');
+    }
+    return JSON.parse('{}');
+  }
+
   /** preferences(plugin_config) 单例：getPreferences 只跑一次，并发共享 Promise。 */
   private static async prefs(): Promise<preferences.Preferences> {
     const existing = BreezeHost.prefsInstance;
