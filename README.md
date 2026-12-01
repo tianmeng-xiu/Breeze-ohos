@@ -2,7 +2,7 @@
 
 > ## ⚠ 上游官方已支持 HarmonyOS NEXT
 >
-> **上游 Breeze 自 v3.1.0（2026-11-21 发布）起官方支持 HarmonyOS NEXT，并直接发布鸿蒙 HAP 安装包**（`Breeze-ohos-arm64-v3.1.0.hap`，即上游把自家 Flutter 代码编译到 OHOS 产出的官方包）。**本项目与那个官方包不是同一个东西**：
+> **上游 Breeze 自 v3.1.0（2026-11-21 发布）起官方支持 HarmonyOS NEXT，并随每个版本直接发布鸿蒙 HAP 安装包**（现在是 `Breeze-ohos-arm64-v3.1.1.hap`，约 30.6 MB，即上游把自家 Flutter 代码编译到 OHOS 产出的官方包）。**本项目与那个官方包不是同一个东西**：
 >
 > - 上游官方包 = 把上游自家 Flutter 代码编译到 OHOS 产出的 HAP（据上游 `docs/ohos_build.md`：`flutter build hap --target-platform ohos-arm64`）；本项目 = 从 UI 到插件引擎的 **ArkTS（ArkUI）+ Rust 原生重写**，两边代码与产物互不相干。
 > - 包名不同（上游 `com.zephyr.breeze.ohos` / 本项目 `com.breeze.ohos`），**可在同一台设备共存安装**，但数据互不相通。
