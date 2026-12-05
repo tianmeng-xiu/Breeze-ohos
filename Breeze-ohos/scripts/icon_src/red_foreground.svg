@@ -1,0 +1,53 @@
+<svg viewBox="0 0 1024 1024" width="1024" height="1024" xmlns="http://www.w3.org/2000/svg">
+  <title>Breeze-ohos 分层图标 · 前景层（上游红配色）</title>
+  <desc>透明底前景层：白色与暖奶油色的翻开书本、红色书页横线、琥珀到金色渐变的两道气流，叠在纯色品牌红背景层之上；无圆角、无背景色。</desc>
+  <defs>
+    <linearGradient id="pageL" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F6E4E1"/>
+    </linearGradient>
+    <linearGradient id="pageR" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F9E3C8"/>
+      <stop offset="1" stop-color="#FFF6E4"/>
+    </linearGradient>
+    <linearGradient id="wind1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFB02E"/>
+      <stop offset="1" stop-color="#FFE680"/>
+    </linearGradient>
+    <linearGradient id="wind2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFD257"/>
+      <stop offset="1" stop-color="#FFF3C4"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#7A1616" flood-opacity="0.32"/>
+    </filter>
+    <filter id="softS" x="-20%" y="-80%" width="140%" height="260%">
+      <feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#7A1616" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <g transform="translate(0 -36)">
+    <g filter="url(#soft)">
+      <path d="M216 252 Q354 228 496 306 L496 652 Q354 614 216 630 Z" fill="url(#pageL)"/>
+      <path d="M808 252 Q670 228 528 306 L528 652 Q670 614 808 630 Z" fill="url(#pageR)"/>
+    </g>
+
+    <g fill="none" stroke-width="14" stroke-linecap="round">
+      <g stroke="#E33636" stroke-opacity="0.62">
+        <path d="M262 344 L448 378"/>
+        <path d="M262 412 L448 446"/>
+        <path d="M262 480 L448 514"/>
+      </g>
+      <g stroke="#F08A24" stroke-opacity="0.72">
+        <path d="M762 344 L576 378"/>
+        <path d="M762 412 L576 446"/>
+        <path d="M762 480 L576 514"/>
+      </g>
+    </g>
+
+    <g filter="url(#softS)">
+      <path d="M204 736 Q512 704 820 736 Q512 780 204 736 Z" fill="url(#wind1)"/>
+      <path d="M330 822 Q516 800 702 822 Q516 852 330 822 Z" fill="url(#wind2)"/>
+    </g>
+  </g>
+</svg>

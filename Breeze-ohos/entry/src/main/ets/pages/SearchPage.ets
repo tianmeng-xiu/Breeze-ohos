@@ -74,20 +74,39 @@ class ErrReasonGroup {
 const ERR_GROUP_NAME_MAX: number = 3;
 
 /**
+ * ★§111 修④：分组函数的不透明入参承载（只带「源名 + 原因」两样）。
+ * 为什么不再直接吃 SourceOutcome：横幅的原因有两个来源 —— 首屏失败来自本轮出参、
+ * 翻页失败来自跨轮翻页态（SourcePaging），旧签名只认前者，所以翻页侧算不出横幅（见
+ * partialBanner() 注释）。抽一层之后两处共用同一份分组与措辞口径，不再各留一份拷贝。
+ */
+class NamedReason {
+  name: string = '';
+  reason: string = '';
+}
+
+/** 造一枚 NamedReason（ArkTS 禁裸对象字面量 ⇒ 走类实例逐字段赋值）。 */
+function namedReason(name: string, reason: string): NamedReason {
+  const r: NamedReason = new NamedReason();
+  r.name = name;
+  r.reason = reason;
+  return r;
+}
+
+/**
  * s39：把各源的失败按**原因文本**分组后拼成一句话。
  * 为什么必须做 = 多源并行搜索下同因失败极其常见（断网时所有源都卡在同一步），旧写法
  * `errs.push(o.name + '：' + o.err)` + `join('；')` 会把同一句人话**逐源复制 N 遍**，
  * 铺满 ErrorView（Text 无 maxLines）与 partialMsg（maxLines(2) + 截 120 字），
  * 重复本身还会把「到底哪些源失败了」挤出可视区。
- * 分组口径 = 上屏文案逐字相同（:450 / :600 两处已经过 errBriefForScreen，同一档位出来的
+ * 分组口径 = 上屏文案逐字相同（出参侧与翻页侧都已经过 errBriefForScreen，同一档位出来的
  * 就是同一个定死串，所以「同句 = 同因」在这里成立）。首次出现次序保持，观感稳定。
  * 呈现：单源组 = `源名：原因`（与旧版一致）；多源组 = `原因（源1、源2、源3 等 5 个源）`
  * —— 原因只出现一次。括号用全角：本串**不经** errBriefForScreen，不会被「砍括号」那步截断。
  */
-function groupFailures(fails: SourceOutcome[]): string {
+function groupReasons(items: NamedReason[]): string {
   const groups: ErrReasonGroup[] = [];
-  for (let i = 0; i < fails.length; i++) {
-    const reason: string = fails[i].err;
+  for (let i = 0; i < items.length; i++) {
+    const reason: string = items[i].reason;
     let hit: ErrReasonGroup | null = null;
     for (let k = 0; k < groups.length; k++) {
       if (groups[k].reason === reason) {
@@ -101,7 +120,7 @@ function groupFailures(fails: SourceOutcome[]): string {
       groups.push(g);
       hit = g;
     }
-    hit.names.push(fails[i].name);
+    hit.names.push(items[i].name);
   }
   const parts: string[] = [];
   for (let i = 0; i < groups.length; i++) {
@@ -165,6 +184,14 @@ class SourcePaging {
   reached: boolean = true;
   /** 取下一页失败过 ⇒ 不再重试（弱网下避免每次触底都撞一遍）。 */
   failed: boolean = false;
+  /**
+   * ★§111 修④：这一源最近一次失败的**上屏原因**（'' = 当前没失败）。
+   * 为什么必须存进翻页态：横幅的原因原本只活在 doSearch 那一轮的局部量里，
+   * `loadMoreResults` 之后没人重算 ⇒ 顶部一直挂着上一轮（往往是首屏）的旧原因。
+   * 存在这里，横幅与底部文案就能在每次取数后按「当下还在失败的源」现算。
+   * 成功一轮要清回 ''（否则恢复健康的源还会被算进横幅）。
+   */
+  err: string = '';
   extern: string = '';
 }
 
@@ -597,11 +624,14 @@ struct SearchPage {
       const o: SourceOutcome = outs[i];
       if (o.err.length > 0) {
         p.failed = true;
+        // ★§111 修④：原因随失败一起落进翻页态，横幅才有东西可算（只存标量、不存出参对象）。
+        p.err = o.err;
         FeatureDiag.get().spFail += 1;
         continue;
       }
       anyOk = true;
       FeatureDiag.get().spOk += 1;
+      p.err = ''; // ★ 成功一轮就把原因清掉，否则这源之后恢复健康还会被算进横幅
       // s34：「翻页无进展」兜底 —— 回包页码没往前走（插件不认页码、或把自己的页码原样回吐）就说明
       // 这一源再也取不出新东西，就地关掉它。刻意用「页码有没有前进」而不是「page >= pages」判到底：
       // 后者会被 JMComic 那种 pages = 页码别名的回包误判（见 PluginSourceAdapter.parseSearchPage 注释）。
@@ -635,11 +665,42 @@ struct SearchPage {
       FeatureDiag.get().spEnd += 1;
     }
     Logger.i('[Search] loadMore page+1 ok=' + (anyOk ? 1 : 0) + ' total=' + merged.length + ' state=' + next);
+    // ★§111 修④：翻页后必须重算横幅。旧写法这里只换 items/moreState，partialMsg 从 doSearch
+    //   之后就再没人动过 ⇒ 顶部一直挂着首屏那轮的旧原因（真机上表现为「已经翻过两页了，
+    //   上面还写着刚才那个源加载失败」）。
+    const banner: string = this.partialBanner();
     // @State 对数组 push 不敏感 ⇒ 整体换引用（同 CommentPage.loadMore 口径）
     this.animContent((): void => {
       this.items = merged;
       this.moreState = next;
+      this.partialMsg = banner;
     });
+  }
+
+  /**
+   * ★§111 修④（真机反馈「报错时，加载失败可能重复两次」）：顶部这条「部分源失败：原因」横幅
+   * 与底部那一行过去会**同屏各说一句加载失败** —— 顶部报原因、底部报「有图源加载失败」，
+   * 两句里都有「加载失败」四个字，用户看着就是同一条错误刷了两遍。
+   * 定一条规则收口 = **原因只在顶部说一次，底部只留动作**（底部那一行的 fail 档在横幅非空时
+   * 只画「重新加载」按钮，见 build 里那处的 partialMsg 闸门；横幅为空时它照旧自带文案，
+   * 那种情况下压根没有原因可说 —— 全到底又全成功的怪档）。
+   * 为什么横幅不干脆让位给底部：s34 那条口径要求「有源失败必须让人看见是谁为什么失败」，
+   * 而底部那一行只有 12fp 一句话的余量、还带着按钮，塞不下分组后的原因。
+   * 数据源 = this.pagings 里 failed ∧ err 非空 的源（原因存在翻页态里，见 SourcePaging.err），
+   * 所以每次取数后重算一次就是「当下还在失败的源」，不会残留上一轮的原因。
+   */
+  private partialBanner(): string {
+    const rs: NamedReason[] = [];
+    for (let i = 0; i < this.pagings.length; i++) {
+      const p: SourcePaging = this.pagings[i];
+      if (p.failed && p.err.length > 0) {
+        rs.push(namedReason(p.name, p.err));
+      }
+    }
+    if (rs.length === 0) {
+      return '';
+    }
+    return '部分源失败：' + capFailures(groupReasons(rs), 120);
   }
 
   /**
@@ -664,6 +725,10 @@ struct SearchPage {
     }
     // loadMoreResults 首行要求 'more'，而这里是 'fail' 态 ⇒ 先把闸门打开
     this.moreState = 'more';
+    // ★§111 修④：手动重试那一刻把横幅撤掉 —— 用户已经在处理这件事了，顶部再挂着「部分源失败」
+    //   等于对着一件正在重做的事报警。这一轮结果回来后 loadMoreResults 会按当下事实重算，
+    //   还是失败会重新出现，不会把失败吞掉。
+    this.partialMsg = '';
     this.loadMoreResults();
   }
 
@@ -756,7 +821,7 @@ struct SearchPage {
       const outs: SourceOutcome[] = await Promise.all(jobs);
       const merged: MangaSummary[] = [];
       // s39：errs: string[] → fails: SourceOutcome[]。旧数组存的是「源名：原因」拼好的串，
-      // 拼完就没法再按原因归并了；改存原始出参，交给 groupFailures 在聚合那一步分组。
+      // 拼完就没法再按原因归并了；改存原始出参，交给 groupReasons 在聚合那一步分组。
       const fails: SourceOutcome[] = [];
       const pgs: SourcePaging[] = [];
       let okCount: number = 0;
@@ -770,6 +835,8 @@ struct SearchPage {
         p.page = o.err.length > 0 ? 0 : o.page;
         p.reached = o.reached || o.err.length > 0;
         p.failed = o.err.length > 0;
+        // ★§111 修④：首屏失败的原因也要进翻页态，横幅与底部才共用同一份事实。
+        p.err = o.err;
         p.extern = o.extern;
         pgs.push(p);
         if (o.err.length > 0) {
@@ -784,7 +851,11 @@ struct SearchPage {
       this.pagings = pgs;
       if (merged.length === 0 && fails.length > 0 && okCount === 0) {
         // 全失败 ⇒ ErrorView，文案带失败源（s39：同因先归并再截断，防爆行）
-        const j: string = groupFailures(fails);
+        const rs: NamedReason[] = [];
+        for (let i = 0; i < fails.length; i++) {
+          rs.push(namedReason(fails[i].name, fails[i].err));
+        }
+        const j: string = groupReasons(rs);
         this.animContent((): void => {
           this.items = [];
           this.moreState = '';
@@ -803,17 +874,20 @@ struct SearchPage {
             anyOpen = true;
           }
         }
+        // 先算出底部那一行要落哪一档（★ 档位次序 = more 优先于 fail：还有源能翻就先让它翻，
+        //   这里若让 fail 抢先，loadMoreResults 首行的 moreState !== 'more' 闸门会把健康源的
+        //   翻页一起挡死。翻页侧那条用的是同一个次序，两边必须一致）。
+        const bottom: string = merged.length === 0 ? '' : (anyOpen ? 'more' : (anyFailed ? 'fail' : 'end'));
+        // ★§111 修④：横幅改由 pagings 现算（原因存在翻页态里，与底部那一行共用同一份事实）。
+        const banner: string = this.partialBanner();
         this.animContent((): void => {
           this.items = merged;
-          this.partialMsg = fails.length > 0 ? ('部分源失败：' + capFailures(groupFailures(fails), 120)) : '';
+          this.partialMsg = banner;
           // 底部行只在有结果时出现（空结果走 EmptyView，那已经是「没有更多」的意思）
           // 同理 s34：失败源存在时最终要给 'fail'（那一行带「重新加载」按钮），别报「没有更多了」。
           //   jm 首屏超时、pic 出结果的组合在真机很常见，旧写法这时底部只有「继续下滑加载更多」
           //   或「没有更多了」，失败源被永久剔除（p.failed 之后没人再复位）。
-          //   ★ 档位次序 = more 优先于 fail：还有源能翻就先让它翻（这里若让 fail 抢先，
-          //   loadMoreResults 首行的 moreState !== 'more' 闸门会把健康源的翻页一起挡死）。
-          //   翻页侧那条（loadMoreResults 末尾）用的是同一个次序，两边必须一致。
-          this.moreState = merged.length === 0 ? '' : (anyOpen ? 'more' : (anyFailed ? 'fail' : 'end'));
+          this.moreState = bottom;
         });
         // 至少一源成功才记（与旧 Discover 搜索口径一致：全失败不记废词）
         if (okCount > 0) {
@@ -1256,10 +1330,16 @@ struct SearchPage {
               // 真机上既看不出可点、点起来也只有几个字的面积 ⇒ 改成胶囊按钮，文案自解释。
               // 文案不写「下一页」：这一态现在也覆盖首屏某源失败（见 doSearch 的 anyFailed 分支），
               // 那种情况下失败的是第 1 页，写「下一页」会误导。
-              Text('有图源加载失败')
-                .fontSize(12)
-                .fontColor(Theme.warning)
-                .margin({ right: 10 })
+              // ★§111 修④（用户原话「报错时，加载失败可能重复两次」）：顶部横幅非空时这里
+              //   只画按钮 —— 原因已经由横幅说过一次，再写「有图源加载失败」就是同屏两遍。
+              //   横幅为空才补文案：那说明这态是「没有失败源却落 fail」的怪档（全到底 +
+              //   零条目那条兜底路径算出来的），此时没人说失败，得自己说。
+              if (this.partialMsg.length === 0) {
+                Text('有图源加载失败')
+                  .fontSize(12)
+                  .fontColor(Theme.warning)
+                  .margin({ right: 10 })
+              }
               Button('重新加载', { type: ButtonType.Capsule, stateEffect: true })
                 .height(28)
                 .fontSize(12)

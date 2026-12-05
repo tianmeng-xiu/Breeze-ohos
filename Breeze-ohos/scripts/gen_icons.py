@@ -8,7 +8,28 @@ Breeze HarmonyOS 图标生成脚本（可复跑）。
 依赖：Python 3 + Pillow（pip install pillow）
 用法：python scripts/gen_icons.py
 
-应用图标（2026-11-30 第二版：磨砂玻璃底 + 摊开的书）
+应用图标（2026-12-05 第三版：品牌红纯色底 + 彩色摊开的书）
+    两枚入库源都在 scripts/icon_src/：
+      red_foreground.png  透明底彩色前景（暖白书页 + 红/橙书页横线 + 一道琥珀色气流），
+                          1024x1024 RGBA；改形状或改颜色改同目录 red_foreground.svg 再重导。
+      red_background.png  品牌红 #E33636 纯色底，1024x1024 RGBA（分层 background 禁止透明，
+                          构建报 11516003，所以底必须是实色方块而不是透明）。
+    尺度口径（与第二版不同，务必读懂再动）：
+      美术的自然墨径 = 按 alpha>128 从**画布中心**实测最远半径 / 画布宽 = 0.4081，
+      这已经是设计意图里的视觉重量（作者给的合成预览就按这个尺度）。
+      所以三档都按「墨径 = radius_frac」归一，但**系数上限锁 1.0**（只许缩不许放）：
+      分层档 min(1, 0.4053/0.4081) = 0.9931（缩 0.7% 把墨尖收进安全圆），
+      扁平档 min(1, 0.46/0.4081) = 1.0（保持原样），
+      ⇒ 扁平与分层是同一枚构图，不会出现「启动器里是 A、启动页里是 B」。
+      ★ 彩色前景不做 bbox 裁剪后重居中 —— 本书下方那两道气流是构图的一部分，
+        裁掉重居中会把它挪到画面正中；整幅等比缩放、按画布中心落位才是原设计。
+    沿革（第三版取代第二版）：第二版 = 深色磨砂玻璃底 + 白色书本图形（glass_bg_512.png +
+      glyph_book.png），两档共用设计缩小系数 GLYPH_SHRINK=0.82 是因为那枚图形撑得太满。
+      新版图形自带留白，所以不再吃 GLYPH_SHRINK。旧管线 plate_layer/glyph_layer/
+      glyph_flat_icon 与那两枚 png 一并保留可用（换回玻璃底无需重写脚本）。
+
+（第二版原文留档，便于追溯当时的处理链与理由）
+    应用图标（2026-11-30 第二版：磨砂玻璃底 + 摊开的书）
     两枚源都在 scripts/icon_src/，都由本项目从同一张底图自行处理后得到，**不含第三方位图**：
       glass_bg_512.png  深色磨砂玻璃底（无书）。做法：按实测圆角半径 16.2% 定位圆角方块，
                         对净玻璃区做二阶多项式光场拟合，把书页区、内缘高光线、四角暗楔、
@@ -46,6 +67,9 @@ APPSCOPE_MEDIA = os.path.join(PROJECT, 'AppScope', 'resources', 'base', 'media')
 ICON_SRC = os.path.join(HERE, 'icon_src')
 GLYPH_FILE = os.path.join(ICON_SRC, 'glyph_book.png')
 PLATE_FILE = os.path.join(ICON_SRC, 'glass_bg_512.png')
+# 第三版（2026-12-05）：彩色前景 + 品牌红纯色底；矢量源 red_foreground.svg 同目录随仓库分发
+RED_GLYPH_FILE = os.path.join(ICON_SRC, 'red_foreground.png')
+RED_BG_FILE = os.path.join(ICON_SRC, 'red_background.png')
 
 # ---------------------------------------------------------------- 调色
 
@@ -55,6 +79,7 @@ DARK = (0xE5, 0xE5, 0xE5, 0x99)   # #99E5E5E5 深色未选中
 BRAND = (0x0A, 0x59, 0xF7, 0xFF)
 WHITE = (255, 255, 255, 255)
 COVER_BG = (0xE5, 0xE8, 0xEA, 0xFF)   # 封面兜底图底色
+RED_BG = (0xE3, 0x36, 0x36, 0xFF)     # #E33636 品牌红底（第三版应用图标底，纯色方块）
 
 TAB_SIZE = 48      # 24vp @2x
 APP_SIZE = 288     # 应用图标
@@ -245,6 +270,73 @@ def glyph_flat_icon(size=APP_SIZE):
     return img
 
 
+# ---------------------------------------------------------------- 第三版彩色前景管线
+
+_RED_GLYPH = None
+
+
+def red_glyph_layers():
+    """读入彩色前景整幅 RGBA + 按 alpha>128 从**画布中心**实测算最远墨径（占画布宽比）。
+
+    与 glyph_alpha() 的两处关键区别，都是彩色前景必须：
+      ① 不裁 bbox —— 书下方两道气流是构图的一部分，裁完重居中会把它们挪到画面正中；
+         改成整幅等比缩放 + 按画布中心落位，保留原设计的偏心构图（墨心本就在中心偏上）。
+      ② 墨径从画布中心量而不是 bbox 中心量 —— 偏心构图下 bbox 中心量出来会偏小，
+         据此归一会把安全圆判成"没超"，实际墨尖越界（实测差 36 像素）。
+    """
+    global _RED_GLYPH
+    if _RED_GLYPH is None:
+        if not os.path.exists(RED_GLYPH_FILE):
+            raise SystemExit('缺少彩色前景源文件：' + RED_GLYPH_FILE)
+        img = Image.open(RED_GLYPH_FILE).convert('RGBA')
+        w, h = img.size
+        alpha = img.split()[3]
+        px = alpha.load()
+        cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+        r2 = 0
+        for y in range(h):
+            for x in range(w):
+                if px[x, y] > 128:
+                    dx, dy = x - cx, y - cy
+                    v = dx * dx + dy * dy
+                    if v > r2:
+                        r2 = v
+        if r2 == 0:
+            raise SystemExit('彩色前景 alpha 为空：' + RED_GLYPH_FILE)
+        _RED_GLYPH = (img, r2 ** 0.5 / float(w))
+    return _RED_GLYPH
+
+
+def red_glyph_layer(canvas, radius_frac, factor_cap=1.0):
+    """彩色前景等比缩放到「最远墨径 = radius_frac × canvas」，按画布中心贴到透明画布。
+
+    系数锁 factor_cap（缺省 1.0 = 只许缩不许放）：美术的自然墨径 0.4081 就是设计值，
+    比档位上限小就保持原样（扁平档），略超就微缩（分层档 0.9931）。
+    超采样 SS 倍画布上缩放再一次性降回，保证细线（书页横线宽 14/1024）不断裂。
+    """
+    img, nat = red_glyph_layers()
+    factor = min(factor_cap, radius_frac / nat)
+    side = canvas * SS
+    # ★ 整幅等比 = side × factor（factor 是相对**整幅画布**的缩放比，不是相对墨径）。
+    #   写成 side*nat*factor/img.size[0] 会把 SS 除掉两次，图标缩到四成 —— 已踩过，
+    #   判据 = red_glyph_layer 出来后量最远墨径必须 ≈ min(nat, radius_frac)。
+    tw = max(1, int(round(side * factor)))
+    th = max(1, int(round(tw * img.size[1] / float(img.size[0]))))
+    big = Image.new('RGBA', (side, side), (0, 0, 0, 0))
+    big.alpha_composite(img.resize((tw, th), Image.LANCZOS),
+                        ((side - tw) // 2, (side - th) // 2))
+    out = Image.new('RGBA', (canvas, canvas), (0, 0, 0, 0))
+    out.alpha_composite(big.resize((canvas, canvas), Image.LANCZOS))
+    return out
+
+
+def red_flat_icon(size=APP_SIZE):
+    """扁平应用图标（第三版）：品牌红纯色底 + 彩色书（方形蒙版档，保持美术原样）。"""
+    img = Image.new('RGBA', (size, size), RED_BG)
+    img.alpha_composite(red_glyph_layer(size, FLAT_R))
+    return img
+
+
 # ---------------------------------------------------------------- 主流程
 
 def main():
@@ -259,23 +351,31 @@ def main():
             render_icon(TAB_SIZE, color, fn).save(path)
             print('wrote', path)
 
-    # 分层应用图标：background(磨砂玻璃底，不透明) + foreground(白色书本，收进安全圆)
-    bg = plate_layer(APP_SIZE)
+    # 分层应用图标（第三版）：background = 品牌红纯色不透明方块；foreground = 彩色书
+    # （墨尖收进 SAFE_R 安全圆：0.4081 → ×0.9931 = 0.4053）。★ background 必须不透明
+    # 且以 RGBA 落盘（构建 RoundIcon 报 11516003 foreground/background should be non-transparent）。
+    bg = Image.new('RGBA', (APP_SIZE, APP_SIZE), RED_BG)
     bg.save(os.path.join(ENTRY_MEDIA, 'background.png'))
-    glyph_layer(APP_SIZE, SAFE_R, WHITE).save(os.path.join(ENTRY_MEDIA, 'foreground.png'))
-    with open(os.path.join(ENTRY_MEDIA, 'layered_image.json'), 'w', encoding='utf-8') as f:
+    red_glyph_layer(APP_SIZE, SAFE_R).save(os.path.join(ENTRY_MEDIA, 'foreground.png'))
+    # newline='\r\n'：与工作树现状逐字节一致（110 B、5 枚 CRLF、无尾换行）。
+    # json.dump(indent=2) 本身输出 6 行 5 个换行，恰好落在同一字节数上。
+    with open(os.path.join(ENTRY_MEDIA, 'layered_image.json'), 'w',
+              encoding='utf-8', newline='\r\n') as f:
         json.dump({'layered-image': {'background': '$media:background',
                                      'foreground': '$media:foreground'}}, f, ensure_ascii=False, indent=2)
     print('wrote layered_image.json / foreground.png / background.png')
 
-    # 启动页图标 + 应用图标
-    icon = app_icon()
+    # 启动页图标 + 应用图标（第三版彩色档，与分层前景同一枚构图）
+    icon = red_flat_icon()
     icon.save(os.path.join(ENTRY_MEDIA, 'startIcon.png'))
     icon.save(os.path.join(ENTRY_MEDIA, 'app_icon.png'))
     icon.save(os.path.join(APPSCOPE_MEDIA, 'app_icon.png'))
     print('wrote startIcon.png / app_icon.png (entry + AppScope)')
 
     # 封面兜底图：浅灰底 + 品牌蓝书本，加载失败时避免空白
+    # ★ 第三版换图**不动这一档**：ic_app 是列表里的封面占位图不是启动器图标，
+    #   浅灰底配蓝色书本与页面配色一致；换成红底彩书会与卡片背景脱节，且红色投影
+    #   (#7A1616) 落在浅灰上会显脏。所以它继续吃旧白色书本图形（glyph_book.png）。
     # factor=1.0：这是封面占位场景不是启动器图标，原本长边只占宽 45.6%（不存在贴边问题），
     # 跟着启动器那四档一起缩会显得空，所以显式取原尺寸、不吃 GLYPH_SHRINK。
     cover = Image.new('RGBA', (COVER_W, COVER_H), COVER_BG)

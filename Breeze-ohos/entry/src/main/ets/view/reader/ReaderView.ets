@@ -1041,16 +1041,32 @@ const FULL_OPEN_PAREN: string = '（';
 const BRIEF_MAX: number = 40;
 
 /**
+ * ★§111 修③：宿主动作壳的形态「<动作>（<函数路径>）：」。三段全是确定形态（由
+ * data/source/PluginSourceAdapter.ets 的 `action + '（' + fnPath + '）：' + errText(e)` 拼出），
+ * 逐字 = util/ErrText.ets:46。量词 1..40 / 1..60 与那边一致，别在这里改宽：改宽会把
+ * 「中文在前、括号里是补充信息」那种正常句子误剥。
+ */
+const WRAP_HEAD_RE: RegExp = new RegExp('^[^（]{1,40}（[^）]{1,60}）：');
+
+/**
  * s15 第 1 条 / 第 2 条共用的判据：把底层错误洗成「能给用户看的一句中文」，判不上就兜底。
- * 与 pages/PluginLoginPage.ets 里的同名函数同一口径（两份各留一份实现：跨文件共享要新增导出面，
- * 而两边调用点各只有本文件用得着；改判据时请同时改两处）。依据逐条：
+ * ★§111 修③（对齐 util/ErrText.ets:197 的三步口径）：现在本函数与 util 那份**同序**
+ *   = 剥宿主动作壳 → 砍全角括号段 → 限长 → 去技术串。此前本函数缺第 0 步，导致同一条
+ *   错误在两处显示成两句不同的话（真机取证）：JM 抛 `加载章节内容失败（getChapter）：连接服务器超时`，
+ *   详情页（走 util）显示「连接服务器超时」＝真因，阅读器（走这份）显示「加载章节内容失败」
+ *   ＝内部动作名，用户在这个页面反而看不到到底为什么失败。
+ * 与 pages/PluginLoginPage.ets 里的同名函数**不同序**（那份至今仍缺剥壳步，util 那边
+ *   :195-196 已注明「两份在此处分叉 = 有意为之」）；改判据时先想清楚这条链该不该剥壳再动。
+ * 依据逐条：
  * 1) 空串 = 没有可用信息，直接兜底；
- * 2) 先砍掉全角左括号及其后面全部内容 —— data/source/PluginSourceAdapter.ets:375 与 :390
- *    那两条本来就是给人看的中文，但把 chapterId 塞在括号里，而 chapterId 可能含作品号
- *    （用户浏览痕迹），所以只留前半句；:159 的 action（fnPath）：+ 底层原文同理被截掉；
- * 3) 剩下的串里只要出现堆栈、URL、包路径、JSON 花括号/方括号、英文异常名任一形态就整体兜底
+ * 2) ★剥掉宿主动作壳：`<动作>` 是内部动作名（如「加载章节内容失败」），用户要看的
+ *    是冒号后那句插件原文。不剥的后果 = 第 3 步按全角括号截断，恰好把插件原文整段砍掉、
+ *    只留内部动作名 —— 方向正好反了；
+ * 3) 砍掉全角左括号及其后面全部内容 —— 适配器另有几条把 chapterId 塞在括号里，
+ *    而 chapterId 可能含作品号（用户浏览痕迹），所以只留前半句；
+ * 4) 剩下的串里只要出现堆栈、URL、包路径、JSON 花括号/方括号、英文异常名任一形态就整体兜底
  *    （判据见 looksTechnical）；
- * 4) 都不命中才原样展示 —— 插件明确写给用户的中文提示（如「用户名或密码错误」）要留给用户。
+ * 5) 都不命中才原样展示 —— 插件明确写给用户的中文提示（如「用户名或密码错误」）要留给用户。
  */
 function briefForScreen(msg: string, fallback: string): string {
   if (typeof msg !== 'string') {
@@ -1059,6 +1075,14 @@ function briefForScreen(msg: string, fallback: string): string {
   let s: string = msg.trim();
   if (s.length === 0) {
     return fallback;
+  }
+  // ★§111 修③ 第 0 步：剥宿主动作壳（逐字 = util/ErrText.ets:214-220）。
+  const wrapped: RegExpMatchArray | null = s.match(WRAP_HEAD_RE);
+  if (wrapped !== null) {
+    s = s.substring(wrapped[0].length).trim();
+    if (s.length === 0) {
+      return fallback;
+    }
   }
   const cut: number = s.indexOf(FULL_OPEN_PAREN);
   // ★ s37 红队取证后改 `> 0` → `>= 0`（与 util/ErrText.ets:171、pages/PluginLoginPage.ets:98 同步）：
@@ -1341,6 +1365,16 @@ struct ReaderPageImage {
   private static retryClock: number = 0;
   /** 本页本次挂载是否已自动补发过（换 url 会复位） */
   private autoRetried: boolean = false;
+  /**
+   * ★§111 修④：自动补发那一轮是否正在路上（true = 已排期或已在跑，还没出结果）。
+   * 它只影响**文案**不影响布局：@State failed 同时是行高/比例的输入
+   * （ratioKnown() 见 failed 就退回窄骨架、pendingRowH() 同），拿它当文案开关会让
+   * 布局跟着文案一起翻，所以文案另吃这一枚纯私有量（不参与 UI 判定 ⇒ 不需要 @State）。
+   * 缺陷现场 = 首帧失败画「图片加载失败」，1.2 s 后自动补发把 failed 置 false 去 load()，
+   * 第二轮仍失败又画一遍同一句 ⇒ 用户看到同一句闪现两次（用户原话「加载失败可能重复两次」）。
+   * 现在补发在路上的那一段按「还在加载」画，失败文案只在**最后一轮也失败之后**出现一次。
+   */
+  private autoPending: boolean = false;
   /** 自动补发的延迟计时器；-1 = 空闲 */
   private retryTimer: number = -1;
   /**
@@ -1567,6 +1601,10 @@ struct ReaderPageImage {
       clearTimeout(this.retryTimer);
       this.retryTimer = -1;
     }
+    // ★§111 修④：计时器一摘，"补发在路上"这件事就不成立了（不会再有下一轮），必须复位。
+    //   不复位的后果 = failed 永远配着 autoPending=true ⇒ 骨架一直转圈、失败文案再也不出现，
+    //   比原缺陷更糟。这一枚是所有取消路径的唯一收口点（换 url / 重试信号 / 节点销毁）。
+    this.autoPending = false;
   }
 
   /**
@@ -1576,12 +1614,18 @@ struct ReaderPageImage {
    *     就是第二轮风暴，所以补发时刻全局串成一条队，两次之间至少隔 RETRY_MIN_GAP_MS。
    * 直接再调 ImageCache.loadPage：本文件那张 failedUrls 表只做热区判定、不参与拦截，
    * ImageCache 侧目前也没有失败负缓存（在途去重是 cache-fix 那条并行改的事），重试必须真发得出去。
+   * ★§111 修④：autoPending 的两次赋值都必须在 failed 赋值的**同一个同步块内**完成 ——
+   *   ArkUI 在这段同步代码跑完之后才重绘，所以这里只需保证「渲染前 autoPending 已是终值」：
+   *   首次失败 ⇒ 置 true（这一轮文案按「还在加载」画）；最后一轮失败 ⇒ 置 false（文案出现一次）。
    */
   private scheduleAutoRetry(): void {
     if (this.autoRetried) {
+      // 已经补发过 ⇒ 这一次失败是终态，把「在路上」撤掉，让失败文案显示出来（只此一次）。
+      this.autoPending = false;
       return;
     }
     this.autoRetried = true;
+    this.autoPending = true;
     const now: number = Date.now();
     const base: number = now > ReaderPageImage.retryClock ? now : ReaderPageImage.retryClock;
     const at: number = base + ReaderPageImage.RETRY_DELAY_MS;
@@ -1786,7 +1830,11 @@ struct ReaderPageImage {
   @Builder
   Skeleton() {
     Column() {
-      if (this.failed) {
+      // ★§111 修④：判据多一枚 !autoPending（"自动补发在路上"就按还在加载画）。
+      //   两枚赋值的时机都紧贴 failed 的赋值（见 scheduleAutoRetry / clearRetryTimer 注释），
+      //   所以本行重绘时读到的 autoPending 一定是终值 —— autoPending 自身不是 @State，
+      //   它只借 failed 那一次重绘被读到，这是刻意的（拿它当布局输入会连累行高）。
+      if (this.failed && !this.autoPending) {
         Text('图片加载失败')
           .fontSize(13)
           .fontColor(Theme.dTextPrimary)
