@@ -74,6 +74,10 @@ docs/
 # rawfile/asset.bin）：对使用者无价值且会稀释 GPL 义务范围，本地保留、不入库。
 hello-ohos/
 spike-float/
+# 本地 AI 工具的会话记忆目录（WorkBuddy 等）：按天记本机过程与路径，含本机绝对路径，
+# 属内部过程文档同族，不随本仓库开源发布（与上面 docs/ 同一口径）。
+.workbuddy/
+
 # 机器相关的 cargo 配置（由 scripts/sync_cargo_config.cjs 从仓库根生成，
 # 含本机 SDK/工具链绝对路径，禁止入库）
 breeze_qjs_ohos/.cargo/config.local.toml
