@@ -26,7 +26,7 @@
     </filter>
   </defs>
 
-  <g transform="translate(0 -36)">
+  <g transform="translate(512 512) scale(0.712) translate(-512 -548)">
     <g filter="url(#soft)">
       <path d="M216 252 Q354 228 496 306 L496 652 Q354 614 216 630 Z" fill="url(#pageL)"/>
       <path d="M808 252 Q670 228 528 306 L528 652 Q670 614 808 630 Z" fill="url(#pageR)"/>
