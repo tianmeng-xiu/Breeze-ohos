@@ -28,6 +28,15 @@ import { TextConvert } from '../../util/TextConvert';
 /** 第 3 条：等数据库就绪的退避档（毫秒）；首屏最多 1 + 2 次尝试，全失败才落错误态。 */
 const READY_RETRY_DELAYS: number[] = [150, 300];
 
+/**
+ * r6：空态里 EmptyView 那一段的固定高度（托盘 76 + 标题间距 Gap.lg + 标题 + 提示间距 Gap.sm
+ * + 提示两行 ≈ 155vp，留到 240vp 让整组在屏幕中部有呼吸感）。
+ * ★ 为什么是固定高而不是 layoutWeight(1)：行动点（实心品牌蓝胶囊）必须跟着这一段走，
+ *   两者组成一个居中的组；若 EmptyView 继续 layoutWeight(1)，行动点就会被顶到页面底部、
+ *   压在半透明悬浮底栏下面（r2..r5 四轮误判的那块蓝）。
+ */
+const EmptyGroupTrayH: number = 240;
+
 /** 让出若干毫秒：与 data/image/ImageCache.ets:40 的 yieldFrame 同型写法（Promise 包 setTimeout）。 */
 function sleepMs(ms: number): Promise<void> {
   return new Promise<void>((resolve: () => void): void => {
@@ -327,12 +336,33 @@ export struct BookshelfPage {
         LoadingView({ text: '正在加载书架…' })
           .layoutWeight(1)
       } else if (this.list.length === 0) {
+        // ===== r6（用户第七条反馈；**用户的判断是对的**）=====
+        // 反馈原文：底栏中间一块蓝，「1、仅书架有此问题；2、导入书本后该问题消失」。
+        // 真因不在底栏：本页空态的行动点原来是**贴在页面底部**的一枚实心品牌蓝胶囊，
+        // 而一级页底栏是 barOverlap(true) 的半透明悬浮胶囊、占屏幕底部
+        // 16..72vp（Dim.floatingBarBottom..Dim.contentBottomReserve）
+        // ⇒ 实心蓝从胶囊底下透出来，被读成"底栏里一个点不动的蓝色选中标记"。
+        // 两条现象由此全解：全站只有书架页有贴底的实心色块；导入书后空态整支不渲染 ⇒ 蓝消失。
+        // 真机取证（浅色截图 1311x290，3.25px/vp）：蓝板 x 505..800 实测 80vp 宽、
+        // 水平居中于胶囊（胶囊 x 263..1057 中心 660 vs 蓝板中心 652）、纵向覆盖胶囊整高
+        // y 47..234。按钮本体 = 3 字 14fp(42) + 左右各 16（下面原来有两条 .padding，
+        // 后写的 16 覆盖了 Gap.xl，实际生效 16）= 约 74vp，与 80 的差值是胶囊材质把边缘糊开。
+        // r2/r3/r4/r5 四轮全打在底栏上（撤 lightColor / 撤 systemMaterial / 底栏退回 main），
+        // 全部无效，因为来源在页面层。这里改的是几何：托盘 + 文案 + 行动点成一个组、
+        // 整组垂直居中 ⇒ 实心色块在任何 ROM 上都不可能进入底部 72vp，
+        // 比"把 bottom 抬到 contentBottomReserve + Gap.xl"稳（后者依赖 ROM 对
+        // barBottomMargin 的具体实现，且空态会明显下坠）。
         Column() {
-          EmptyView({
-            text: '书架还是空的',
-            hint: '去「发现」找一部漫画加入书架吧'
-          })
-            .layoutWeight(1)
+          // EmptyView 内部是 height('100%') + 居中 ⇒ 给它一个**固定高的容器**，让那个 100%
+          // 明确解析成容器高（外部属性与内部 100% 谁生效不依赖实现细节，组高才是确定的）。
+          Column() {
+            EmptyView({
+              text: '书架还是空的',
+              hint: '去「发现」找一部漫画加入书架吧'
+            })
+          }
+          .width('100%')
+          .height(EmptyGroupTrayH)
           // re-ui：空态行动点改成品牌色胶囊按钮（反馈走官方 clickEffect 水波）
           Text('去发现')
             .fontSize(Type.subtitleS)
@@ -343,14 +373,16 @@ export struct BookshelfPage {
             .backgroundColor(Theme.brandOf(this.isDark))
             .borderRadius(Rad.circle)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
-            .margin({ bottom: Gap.xl })
-            .padding({ left: 16, right: 16 })
+            .margin({ top: Gap.xl })
             .onClick(() => {
               // s5g 页签顺序：0 书架 / 1 发现 / 2 云收藏 / 3 更多 ⇒ 去发现 = 1
               this.onRequestTab(1);
             })
         }
+        .width('100%')
         .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
       } else {
         Column() {
           // 新七条第 5 条（lead 补，11-12 17:05）：长按是隐藏触点，UI 上零提示 = 用户找不到删除入口。
