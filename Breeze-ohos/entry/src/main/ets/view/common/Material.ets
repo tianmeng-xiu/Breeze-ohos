@@ -228,14 +228,18 @@ export class SurfaceMaterial {
   }
 
   /**
-   * 「这台机器没有沉浸材质」时给 HdsTabs 的材质参数：**显式 NONE**。re-ui 三轮新增。
-   * 此前无材质档传的是 ADAPTIVE/ADAPTIVE（系统自适应材质）；真机 SGT-AL10 取证
-   * getSystemMaterialTypes() 不含 IMMERSIVE ⇒ 「自适应材质」在该 ROM 上渲染成什么
-   * 完全由系统定，实测就是底栏那团约一个页签宽（≈132vp）、纵向铺满栏高、
-   * 落在**未选中**页签上的羽化蓝光（浅色档取到 #94B4FF~#B1C7FF，深色档 #234DA1~#2F4E8F）。
-   * 能力探测既已明确给出「不支持」，就不该再向系统要材质：改由我们自绘不透明胶囊底
-   * （Theme.capsuleFallback，与原生悬浮档同一口径；规范 §8 亦要求无材质必须有等价底色）。
-   * 真有 IMMERSIVE 的机器仍走 hdsParamsAuto()，表现不变。
+   * r5 之后本方法**暂无调用方**（底栏整文件已退回 main 形态，见 commit 47fe11b），
+   * 保留是因为它记录了一条实测结论，且下一轮若走「无 IMMERSIVE 就不进 HdsTabs」这条
+   * 预案会立刻用到。两条硬事实（csu/DeepSeek 复核本地 SDK 声明后确认）：
+   *  ① materialType 与 lightColor 是 HdsTabsFloatingStyle 上**两个独立字段**
+   *     （@hms.hds.hdsBaseComponent.d.ets:5444 lightColor / :5453 systemMaterialEffect）
+   *     ⇒ 把 materialType 设成 NONE **关不掉那层蓝光**，蓝光只认 lightColor；
+   *     而 lightColor **不传时由 HDS 取自己的默认值**（r2 撤掉 lightColor 反而回到默认档）。
+   *  ② HdsTabsAttribute 全 22 个方法 + HdsTabsBackgroundStyle（仅 maskColor/maskHeight）
+   *     + HdsDividerStyle（仅 style/mode）里**没有任何**选中高亮/指示器开关，
+   *     也没有 sys.color.* / accentColor 之类的应用侧换色通道 ⇒ 组件内部那层无从关掉。
+   * 由此得出下一轮的唯一确定性预案：无 IMMERSIVE 时**根本不进 HdsTabs**，
+   * 走原生 Tabs 悬浮档（本文件 tier() 的 NATIVE/FLAT 两支）。
    */
   static hdsParamsNone(): SystemMaterialParams {
     const p: SystemMaterialParams = {
