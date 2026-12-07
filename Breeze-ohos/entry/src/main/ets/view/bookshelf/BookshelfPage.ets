@@ -35,7 +35,7 @@ const READY_RETRY_DELAYS: number[] = [150, 300];
  *   两者组成一个居中的组；若 EmptyView 继续 layoutWeight(1)，行动点就会被顶到页面底部、
  *   压在半透明悬浮底栏下面（r2..r5 四轮误判的那块蓝）。
  */
-const EmptyGroupTrayH: number = 240;
+const EMPTY_GROUP_TRAY_H: number = 240;
 
 /** 让出若干毫秒：与 data/image/ImageCache.ets:40 的 yieldFrame 同型写法（Promise 包 setTimeout）。 */
 function sleepMs(ms: number): Promise<void> {
@@ -343,10 +343,12 @@ export struct BookshelfPage {
         // 16..72vp（Dim.floatingBarBottom..Dim.contentBottomReserve）
         // ⇒ 实心蓝从胶囊底下透出来，被读成"底栏里一个点不动的蓝色选中标记"。
         // 两条现象由此全解：全站只有书架页有贴底的实心色块；导入书后空态整支不渲染 ⇒ 蓝消失。
-        // 真机取证（浅色截图 1311x290，3.25px/vp）：蓝板 x 505..800 实测 80vp 宽、
+        // 真机取证（浅色截图 1311x290，3.25px/vp）：蓝板 x 505..800 = 80vp 宽、
         // 水平居中于胶囊（胶囊 x 263..1057 中心 660 vs 蓝板中心 652）、纵向覆盖胶囊整高
-        // y 47..234。按钮本体 = 3 字 14fp(42) + 左右各 16（下面原来有两条 .padding，
-        // 后写的 16 覆盖了 Gap.xl，实际生效 16）= 约 74vp，与 80 的差值是胶囊材质把边缘糊开。
+        // y 47..234。改前按钮宽 = 3 字 14fp(42) + 左右各 16（那里原本连着写了**两条**
+        // .padding，后写的 16 覆盖掉前面的 Gap.xl，实际生效 16）≈ 74vp —— 与 80 的差值
+        // 是胶囊材质把边缘糊开。顺手把那条重复的 .padding 删了（Gap.xl=24 才是本意，
+        // 与 ErrorView「重试」按钮同口径）。
         // r2/r3/r4/r5 四轮全打在底栏上（撤 lightColor / 撤 systemMaterial / 底栏退回 main），
         // 全部无效，因为来源在页面层。这里改的是几何：托盘 + 文案 + 行动点成一个组、
         // 整组垂直居中 ⇒ 实心色块在任何 ROM 上都不可能进入底部 72vp，
@@ -362,7 +364,7 @@ export struct BookshelfPage {
             })
           }
           .width('100%')
-          .height(EmptyGroupTrayH)
+          .height(EMPTY_GROUP_TRAY_H)
           // re-ui：空态行动点改成品牌色胶囊按钮（反馈走官方 clickEffect 水波）
           Text('去发现')
             .fontSize(Type.subtitleS)
