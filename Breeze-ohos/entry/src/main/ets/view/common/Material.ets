@@ -240,6 +240,14 @@ export class SurfaceMaterial {
    *     也没有 sys.color.* / accentColor 之类的应用侧换色通道 ⇒ 组件内部那层无从关掉。
    * 由此得出下一轮的唯一确定性预案：无 IMMERSIVE 时**根本不进 HdsTabs**，
    * 走原生 Tabs 悬浮档（本文件 tier() 的 NATIVE/FLAT 两支）。
+   *
+   * 原始读数存档（re-ui 三轮新增本方法时的取证，供下一轮对照）：无材质档此前传
+   * ADAPTIVE/ADAPTIVE，真机 SGT-AL10 上 getSystemMaterialTypes() 不含 IMMERSIVE
+   * ⇒ 「自适应材质」渲染成什么全由系统定，实测就是底栏那团约一个页签宽
+   * （≈132vp）、纵向铺满栏高、落在**未选中**页签上的羽化蓝光（浅色档取到
+   * #94B4FF~#B1C7FF，深色档 #234DA1~#2F4E8F）。规范 §8 要求无材质必须有等价底色
+   * （Theme.capsuleFallback，与原生悬浮档同一口径）；真有 IMMERSIVE 的机器仍走
+   * hdsParamsAuto()，表现不变。
    */
   static hdsParamsNone(): SystemMaterialParams {
     const p: SystemMaterialParams = {
