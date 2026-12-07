@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.breeze.ohos",
+    "bundleName": "com.breeze.ohos.reui",
     "vendor": "breeze",
     "versionCode": 3000037,
     "versionName": "3.0.37",
