@@ -1082,8 +1082,6 @@ struct SearchPage {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .textAlign(TextAlign.Center)
                   .clickEffect({ level: ClickEffectLevel.LIGHT })
-                  // re-ui 二轮（缺陷④补漏）：chip 按压反馈（0.96 缩放，同 view/discover/DiscoverPage.ets chipPressed）
-                  .stateStyles({ pressed: this.chipPressed })
                   .onClick(() => {
                     if (this.chipIndex !== index) {
                       Anim.to((): void => {
@@ -1201,8 +1199,6 @@ struct SearchPage {
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .textAlign(TextAlign.Center)
                     .clickEffect({ level: ClickEffectLevel.LIGHT })
-                  // re-ui 二轮（缺陷④补漏）：chip 按压反馈（0.96 缩放，同 view/discover/DiscoverPage.ets chipPressed）
-                  .stateStyles({ pressed: this.chipPressed })
                     .onClick(() => {
                       this.applyHistory(kw);
                     })
@@ -1382,13 +1378,4 @@ struct SearchPage {
     .backgroundColor(Theme.background(this.isDark))
   }
 
-  /**
-   * re-ui 二轮（缺陷④补漏）：来源条 chip 与历史词 chip 的按压态。两处都是 Text 假胶囊（不是 Chip 组件），
-   * 加与 view/discover/DiscoverPage.ets chipPressed 同参的 0.96 缩放，三页的筛选项按下去才是同一个手感。
-   * @Styles 体内一次 this 都不读；刻意不给 normal —— 给了会盖掉选中态那枚品牌实底。
-   */
-  @Styles
-  chipPressed() {
-    .scale({ x: 0.96, y: 0.96 })
-  }
 }

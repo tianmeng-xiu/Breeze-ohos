@@ -56,10 +56,12 @@ export class MaterialTokens {
   /** 光感反馈色（深色档，走深档品牌蓝 #317AF7） */
   static readonly lightColorDark: string = '#66317AF7';
   /**
-   * 是否交给系统温控调节材质表现（HdsTabsFloatingStyle.thermoCtrl）。
-   * 官方建议打开：高负载时系统自动降材质精度，避免长时间阅读翻页时掉帧。
+   * 是否交给系统温控调节材质表现（HdsTabsFloatingStyle.thermoCtrl，默认 false）。
+   * re-ui 三轮改回 **false**：s5g 起这里显式传了 true，等于把底栏表面交给系统温控改色。
+   * 真机时间线 = 光斑首次出现在「lightColor + thermoCtrl」那一轮，r2 撤掉 lightColor 后
+   * **仍然存在** ⇒ 除材质本身外，这个交给系统的开关是唯一剩下的可疑项，一起收。
    */
-  static readonly thermoCtrl: boolean = true;
+  static readonly thermoCtrl: boolean = false;
   /**
    * 是否让材质自带交互形变（ImmersiveOptions.interactive）。
    * 官方口径：打开后由材质自己画按压反馈、替代组件默认按压态。本应用交互反馈
@@ -223,6 +225,23 @@ export class SurfaceMaterial {
       AppStorage.setOrCreate<number>(MatKeys.level, -1);
       return -1;
     }
+  }
+
+  /**
+   * 「这台机器没有沉浸材质」时给 HdsTabs 的材质参数：**显式 NONE**。re-ui 三轮新增。
+   * 此前无材质档传的是 ADAPTIVE/ADAPTIVE（系统自适应材质）；真机 SGT-AL10 取证
+   * getSystemMaterialTypes() 不含 IMMERSIVE ⇒ 「自适应材质」在该 ROM 上渲染成什么
+   * 完全由系统定，实测就是底栏那团约一个页签宽（≈132vp）、纵向铺满栏高、
+   * 落在**未选中**页签上的羽化蓝光（浅色档取到 #94B4FF~#B1C7FF，深色档 #234DA1~#2F4E8F）。
+   * 能力探测既已明确给出「不支持」，就不该再向系统要材质：改由我们自绘不透明胶囊底
+   * （Theme.capsuleFallback，与原生悬浮档同一口径；规范 §8 亦要求无材质必须有等价底色）。
+   * 真有 IMMERSIVE 的机器仍走 hdsParamsAuto()，表现不变。
+   */
+  static hdsParamsNone(): SystemMaterialParams {
+    const p: SystemMaterialParams = {
+      materialType: hdsMaterial.MaterialType.NONE
+    };
+    return p;
   }
 
   /** 光感反馈色按明暗解析 */

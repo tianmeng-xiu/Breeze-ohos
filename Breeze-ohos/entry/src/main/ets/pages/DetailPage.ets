@@ -702,15 +702,6 @@ struct DetailPage {
       })
   }
 
-  /**
-   * re-ui 二轮（缺陷④）：章节行按压态。@Styles 体内一次 this 都不读（底色走 Theme.pressTint
-   * 常量），且刻意**不给 normal** —— 给了会把节点常态背景盖掉（与 BreezeTopBar/MinePage/
-   * SettingPage 同一口径）。
-   */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 
   /**
    * s31 第 6 条（用户原话「从书架点开书本和关闭书本的时候动画应当统一，若是采用飞出则同时应该采用飞入
@@ -1000,7 +991,6 @@ struct DetailPage {
                       this.openReader(c);
                     })
                     .clickEffect({ level: ClickEffectLevel.LIGHT })
-                    .stateStyles({ pressed: this.rowPressed })
                     // 第 5 条(1)：章节行间分隔线删除（List 已有行距与卡片层次）
                   }
                   .width('100%')

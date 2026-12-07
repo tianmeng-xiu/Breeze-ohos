@@ -334,10 +334,7 @@ struct PluginUserInfoRow {
         .width('100%')
         .constraintSize({ minHeight: 44 })
         .clickEffect({ level: ClickEffectLevel.LIGHT })
-        // re-ui 二轮（缺陷④）：这一行是本组件唯一可点的行，补按压态。
-        // @Styles 体内一次 this 都不读（Theme.pressTint 是常量），且刻意不给 normal ——
         // 给了会把节点常态背景整块盖掉。主行（上面那个 Row）不可点，故不给按压态。
-        .stateStyles({ pressed: this.rowPressed })
         .onClick((): void => {
           if (!this.logoutBusy) {
             this.onLogout();
@@ -349,10 +346,6 @@ struct PluginUserInfoRow {
   }
 
   /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 }
 
 /**
@@ -424,18 +417,12 @@ struct PluginQualityRow {
     .padding({ top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：可点行补按压态（只给 pressed，理由同 PluginUserInfoRow）
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       this.onTap();
     })
   }
 
   /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 }
 
 /**
@@ -517,18 +504,12 @@ struct PluginLoginRow {
     .padding({ top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：可点行补按压态（只给 pressed，理由同 PluginUserInfoRow）
-    .stateStyles({ pressed: this.rowPressed })
     .onClick((): void => {
       this.onOpen();
     })
   }
 
   /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 }
 
 /** 文本输入浮层的模式（password 只是遮罩显示，存的都是原文）。 */
@@ -2056,9 +2037,7 @@ struct PluginSettingsPage {
     }
     .width('100%')
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：整行补按压态。挂在外层 Column（= 可点的这一层）而不是内层 Row，
     // 否则淡底只盖住中间一条、左右 16 的内边距区域不跟着变色。只给 pressed、不给 normal。
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       const k: string = field.kind;
       if (k === 'switch') {
@@ -2110,18 +2089,12 @@ struct PluginSettingsPage {
     .padding({ top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：可点行补按压态（只给 pressed，理由见 rowPressed 注释）
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
   }
 
   /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 
   /**
    * 浮层三件套取值器。

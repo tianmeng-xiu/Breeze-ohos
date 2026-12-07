@@ -319,8 +319,6 @@ export struct MinePage {
           .alignItems(VerticalAlign.Center)
           // C6-②：设置行点按反馈
           .clickEffect({ level: ClickEffectLevel.LIGHT })
-          // re-ui：按压整行时淡一层品牌底（stateStyles 只给 pressed，理由见 DiscoverPage.chipPressed）
-          .stateStyles({ pressed: this.rowPressed })
           .onClick(() => {
             it.onTap();
           })
@@ -338,16 +336,6 @@ export struct MinePage {
       .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
     }
     .width('100%')
-  }
-
-  /**
-   * re-ui：设置行按压态（只给淡底填色，不改高度，避免与 clickEffect 的缩放打架）。
-   * ★ 体内一次 this 都不读（用 Theme.pressTint 常量）：@Styles 官方限制里"不支持参数"，
-   *   对 this 的支持各版本表现不一，能不依赖就不依赖。
-   */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
   }
 
   build() {

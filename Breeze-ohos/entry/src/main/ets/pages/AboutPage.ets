@@ -313,18 +313,12 @@ struct AboutPage {
     .padding({ top: Gap.md, bottom: Gap.md })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：按压态；@Styles 体内不读 this、不给 normal
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
   }
 
   /** 行按压态：只淡一层品牌底 */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 
   /** 许可台账一行：名称 + 许可（品牌色）+ 说明。 */
   @Builder

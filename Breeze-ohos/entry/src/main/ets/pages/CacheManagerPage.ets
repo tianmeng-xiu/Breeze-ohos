@@ -523,18 +523,12 @@ struct CacheManagerPage {
     .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.md, bottom: Gap.md })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：补按压态；@Styles 体内不读 this、不给 normal（同 SettingPage 口径）
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
   }
 
   /** 行按压态：只淡一层品牌底 */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 
   /** 开关行：整行点击不接管（避免与 Toggle 撞车，同 PluginSettingsPage:1944 的口径） */
   @Builder

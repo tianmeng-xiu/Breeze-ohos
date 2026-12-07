@@ -262,15 +262,6 @@ export struct DiscoverPage {
     return this.sources[i].id;
   }
 
-  /**
-   * re-ui：图源 chip 的按压态（官方多态样式 stateStyles @since 8）。
-   * ★ 只给 pressed，不给 normal —— 给了 normal 会盖掉上面的常态 backgroundColor，
-   *   选中态的品牌实底会被直接刷没（这是 @Styles 的已知行为）。
-   */
-  @Styles
-  chipPressed() {
-    .scale({ x: 0.96, y: 0.96 })
-  }
 
   @Builder
   SourceChip(i: number) {
@@ -287,7 +278,6 @@ export struct DiscoverPage {
       .margin({ right: Gap.sm })
       .maxLines(1)
       .textAlign(TextAlign.Center)
-      .stateStyles({ pressed: this.chipPressed })
       .clickEffect({ level: ClickEffectLevel.LIGHT })
       .onClick(() => {
         if (this.sourceIndex !== i) {

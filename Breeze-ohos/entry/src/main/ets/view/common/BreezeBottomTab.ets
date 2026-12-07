@@ -37,7 +37,10 @@ import {
   HdsTabs,
   HdsTabsController,
   HdsTabsFloatingStyle,
-  HdsTabsBackgroundStyle
+  HdsTabsBackgroundStyle,
+  // re-ui 三轮：BlurStrategy 由 @kit.UIDesignKit 导出（kit 文件 export 表已核），
+  // 用来在无材质档把 HdsTabs 组件级模糊整体关掉（BlurStrategy.DISABLE）。
+  BlurStrategy
 } from '@kit.UIDesignKit';
 import { BookshelfPage } from '../bookshelf/BookshelfPage';
 import { DiscoverPage } from '../discover/DiscoverPage';
@@ -131,6 +134,12 @@ export struct BreezeBottomTab {
    */
   @State private useHds: boolean = true;
   /**
+   * HDS 档是否真的上材质（= hdsMaterial.getSystemMaterialTypes() 含 IMMERSIVE）。
+   * re-ui 三轮新增，aboutToAppear 里算一次。真机 SGT-AL10 = false。
+   * false ⇒ barFloatingStyle 的材质参数给 NONE + 我们自绘不透明胶囊底（见 build 注释③）。
+   */
+  @State private barMat: boolean = true;
+  /**
    * 一行回退开关（s5g）：若某 ROM 上 HdsTabs 整个不渲染（非华为 OpenHarmony 设备），
    * 把它改成 true 即强制走原生 Tabs 分支（tier1 材质档 / 平铺档），不需要动其它代码。
    */
@@ -147,6 +156,13 @@ export struct BreezeBottomTab {
         SurfaceMaterial.hdsParamsAuto();
       } catch (err) {
         this.useHds = false;
+      }
+      // re-ui 三轮：材质有无在这里定一次（探测函数内部已缓存，不逐帧算）。
+      // 探测本身不抛（内部 try），这里再兜一层保守取 true（保持改造前行为）。
+      try {
+        this.barMat = SurfaceMaterial.hdsImmersive();
+      } catch (err) {
+        this.barMat = true;
       }
     }
     // Anim.to() 需要 UIContext 才能走 animateTo（Anim.ets 文件头约定在此绑定）
@@ -290,7 +306,32 @@ export struct BreezeBottomTab {
       barBottomMargin: Dim.floatingBarBottom,
       adaptToHandedness: true,
       thermoCtrl: MaterialTokens.thermoCtrl,
-      systemMaterialEffect: SurfaceMaterial.hdsParamsAuto(),
+      // re-ui 三轮（真机回传：底栏常驻蓝光斑，r2 撤 lightColor 后仍在）：
+      // 材质闸门按探测结果**分叉**。有 IMMERSIVE ⇒ 照旧 ADAPTIVE/系统自适应（官方推荐档）；
+      // 没有 ⇒ 显式 NONE，不再向系统要材质，胶囊底色改由下面 barBackgroundColor 自绘。
+      systemMaterialEffect: SurfaceMaterial.hdsImmersive()
+        ? SurfaceMaterial.hdsParamsAuto()
+        : SurfaceMaterial.hdsParamsNone(),
+      gradientMask: this.hdsMaskStyle()
+    };
+    return style;
+  }
+
+  /**
+   * HDS 悬浮样式（**无沉浸材质**档）：与 hdsFloatingStyle() 同一套布局参数，
+   * 差别只有 systemMaterialEffect 显式给 NONE ⇒ 不再向系统要材质，胶囊底色由
+   * build 里的 barBackgroundColor(capsuleFallback) 自绘。理由见 hdsParamsNone() 注释。
+   */
+  private hdsFloatingStyleSolid(): HdsTabsFloatingStyle {
+    const style: HdsTabsFloatingStyle = {
+      barBottomMargin: Dim.floatingBarBottom,
+      // re-ui 三轮：无材质档把 adaptToHandedness 也关掉（官方 @default false）。
+      // 这个开关的语义是「组件跟随左右手显示」，开了之后栏内元素的排布与
+      // 高亮层位置由系统的左右手状态决定；既然这一支连材质都不向系统要了，
+      // 就不要再引入任何一处「位置由系统定」的自由度。
+      adaptToHandedness: false,
+      thermoCtrl: false,
+      systemMaterialEffect: SurfaceMaterial.hdsParamsNone(),
       gradientMask: this.hdsMaskStyle()
     };
     return style;
@@ -352,35 +393,86 @@ export struct BreezeBottomTab {
   build() {
     if (this.useHds) {
       // ------- s5g 主力档：HdsTabs 悬浮胶囊（NextE 同法，无条件使用）-------
+      // re-ui 三轮：这一档内部再按「有没有沉浸材质」分两个节点（只差 barBackgroundColor
+      // 一行）。重复 handler 是本文件既有写法（四档分支各自重复同一串），不引新机制。
       // 材质有无只影响 systemMaterialEffect 的参数（IMMERSIVE vs ADAPTIVE），不影响是否悬浮。
       // 关键差异（对比 s5f 失败路线）：HdsTabs 的 barFloatingStyle 走 systemMaterialEffect 字段，
       // 原生 Tabs 的 barFloatingStyle(@since 26) 走 systemMaterial 字段 —— 真机上只有前者真的浮起来。
-      HdsTabs({ barPosition: BarPosition.End, index: this.currentIndex, controller: this.hdsController }) {
-        this.TabContents()
+      if (this.barMat) {
+        // ---- 有沉浸材质：保持改造前形态（材质支，不给任何背景色）----
+        HdsTabs({ barPosition: BarPosition.End, index: this.currentIndex, controller: this.hdsController }) {
+          this.TabContents()
+        }
+        .vertical(false)
+        .barMode(BarMode.Fixed)
+        .barOverlap(true)
+        .scrollable(false)
+        .animationDuration(Anim.tabSwitch)
+        .barFloatingStyle(this.hdsFloatingStyle())
+        // 缺陷④：显式声明遮罩取色（与 gradientMask 同一份口径，双保险：某些 ROM 只吃
+        // barBackgroundStyle 这一条）。同样是 mask-only，不碰 barBackgroundColor。
+        .barBackgroundStyle(this.hdsMaskStyle())
+        // T1：底栏就绪后才把控制器交给注册表（NextE 同法在 onAppear 里 applyHomeTabAutoHide，
+        // 见其 entry/pages/Index.ets:2817）。各页的 scroller 可能已先到（TabContent 先建），
+        // 由 TabAutoHide 内部「先到先存、后到即绑」兜住顺序不确定。
+        .onAppear(() => {
+          this.bindAutoHide();
+        })
+        .onTabBarClick((index: number) => {
+          this.onTabBarClick(index);
+        })
+        .onChange((index: number) => {
+          this.onChanged(index);
+        })
+        .width('100%')
+        .height('100%')
+      } else {
+        // ---- 无沉浸材质（真机 SGT-AL10 即此档）：材质参数给 NONE + 自绘不透明胶囊底 ----
+        HdsTabs({ barPosition: BarPosition.End, index: this.currentIndex, controller: this.hdsController }) {
+          this.TabContents()
+        }
+        .vertical(false)
+        .barMode(BarMode.Fixed)
+        .barOverlap(true)
+        .scrollable(false)
+        .animationDuration(Anim.tabSwitch)
+        .barFloatingStyle(this.hdsFloatingStyleSolid())
+        // 缺陷④：显式声明遮罩取色（与 gradientMask 同一份口径，双保险：某些 ROM 只吃
+        // barBackgroundStyle 这一条）。同样是 mask-only，不碰 barBackgroundColor。
+        // re-ui 三轮（真机回传「底栏存在蓝色区域，上轮提出并未解决」）：**无沉浸材质时
+        // 自绘不透明胶囊底**。三条理由：
+        //  ① 规范 §8 要求「无材质必须有等价底色」——此前 HDS 档一个背景色都没给，
+        //    栏底画成什么完全交给系统，而该 ROM 已探测确认不支持沉浸材质（hdsImmersive()=false）；
+        //  ② 上一轮只撤 lightColor 没能消掉那团蓝 ⇒ 说明它来自系统材质/光感层本身，
+        //    唯一确定性修法就是**不再向系统要材质**（systemMaterialEffect 给 NONE）并自己画底；
+        //  ③ 这一支与上面材质支的唯一差别就是这一行 —— 材质支一个背景色都不给，
+        //    因为材质与 backgroundColor 互斥（§6 红线），不能在同一节点上条件取值。
+        .barBackgroundColor(Theme.capsuleFallback(this.isDark))
+        // re-ui 三轮：无材质档**显式关掉栏底模糊**（BlurStyle.NONE，common.d.ts 的
+        // declare enum BlurStyle 里确认存在）。这一支的栏底已经是不透明胶囊色，模糊
+        // 既无视觉效果又会让系统继续往栏底画一层自绘层 ⇒ 关掉，把"这团颜色从哪来"
+        // 的不确定性彻底消掉。材质支不动这一条（材质自带透感，关模糊会破坏设计意图）。
+        .barBackgroundBlurStyle(BlurStyle.NONE)
+        // 双保险：blurStrategy 是 HdsTabs 自己的「模糊生效策略」开关
+        // （@hms.hds.hdsBaseComponent.d.ets:5670，declare enum BlurStrategy = ENABLE 0 / DISABLE 1 /
+        // ADAPTIVE 2）。栏底既然不透明，就把组件级模糊整体关掉。
+        .blurStrategy(BlurStrategy.DISABLE)
+        .barBackgroundStyle(this.hdsMaskStyle())
+        // T1：底栏就绪后才把控制器交给注册表（NextE 同法在 onAppear 里 applyHomeTabAutoHide，
+        // 见其 entry/pages/Index.ets:2817）。各页的 scroller 可能已先到（TabContent 先建），
+        // 由 TabAutoHide 内部「先到先存、后到即绑」兜住顺序不确定。
+        .onAppear(() => {
+          this.bindAutoHide();
+        })
+        .onTabBarClick((index: number) => {
+          this.onTabBarClick(index);
+        })
+        .onChange((index: number) => {
+          this.onChanged(index);
+        })
+        .width('100%')
+        .height('100%')
       }
-      .vertical(false)
-      .barMode(BarMode.Fixed)
-      .barOverlap(true)
-      .scrollable(false)
-      .animationDuration(Anim.tabSwitch)
-      .barFloatingStyle(this.hdsFloatingStyle())
-      // 缺陷④：显式声明遮罩取色（与 gradientMask 同一份口径，双保险：某些 ROM 只吃
-      // barBackgroundStyle 这一条）。同样是 mask-only，不碰 barBackgroundColor。
-      .barBackgroundStyle(this.hdsMaskStyle())
-      // T1：底栏就绪后才把控制器交给注册表（NextE 同法在 onAppear 里 applyHomeTabAutoHide，
-      // 见其 entry/pages/Index.ets:2817）。各页的 scroller 可能已先到（TabContent 先建），
-      // 由 TabAutoHide 内部「先到先存、后到即绑」兜住顺序不确定。
-      .onAppear(() => {
-        this.bindAutoHide();
-      })
-      .onTabBarClick((index: number) => {
-        this.onTabBarClick(index);
-      })
-      .onChange((index: number) => {
-        this.onChanged(index);
-      })
-      .width('100%')
-      .height('100%')
     } else if (this.tier === Tier.NATIVE) {
       // ---------------- tier 1：原生悬浮胶囊 + 沉浸材质 ----------------
       Tabs({ barPosition: BarPosition.End, index: this.currentIndex, controller: this.controller }) {

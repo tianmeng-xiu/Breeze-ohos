@@ -333,7 +333,7 @@ export struct BookshelfPage {
             hint: '去「发现」找一部漫画加入书架吧'
           })
             .layoutWeight(1)
-          // re-ui：空态行动点改成品牌色胶囊按钮（按压态走 stateStyles，与顶栏同一套反馈）
+          // re-ui：空态行动点改成品牌色胶囊按钮（反馈走官方 clickEffect 水波）
           Text('去发现')
             .fontSize(Type.subtitleS)
             .fontWeight(Type.subtitleSWeight)

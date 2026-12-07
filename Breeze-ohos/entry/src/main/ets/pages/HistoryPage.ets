@@ -91,21 +91,11 @@ struct HistoryRowItem {
     .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：行按压态（@Styles 见本组件末尾）
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       this.onTap();
     })
   }
 
-  /**
-   * re-ui 二轮（缺陷④）：行按压态。@Styles 体内一次 this 都不读（底色走 Theme.pressTint 常量），
-   * 且刻意**不给 normal** —— 给了会把节点常态背景盖掉（与 pages/SettingPage.ets 同一口径）。
-   */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 }
 
 @Entry

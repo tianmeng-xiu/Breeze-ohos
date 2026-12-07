@@ -130,15 +130,7 @@ export class Theme {
     return isDark ? '#24317AF7' : '#140A59F7';
   }
 
-  /** 品牌淡底强档 14% / 20%：选中行、进度条底、按压态 */
-  /**
-   * 按压态淡底（re-ui）：**不分明暗的常量**，专供 @Styles 使用。
-   * ★ 为什么不写成 brandTintStrong(isDark)：@Styles 装饰的方法按官方口径不支持参数、
-   *   对 this 的支持也有限（不同版本表现不一）；@Styles 体内一次 this 都不读，
-   *   就把这个不确定性彻底消掉。半透明品牌蓝在浅/深两档上都是可接受的按压反馈色。
-   */
-  static readonly pressTint: string = '#24317AF7';
-
+  /** 品牌淡底强档 14% / 20%：选中行、进度条底 */
   static brandTintStrong(isDark: boolean): string {
     return isDark ? '#33317AF7' : '#240A59F7';
   }

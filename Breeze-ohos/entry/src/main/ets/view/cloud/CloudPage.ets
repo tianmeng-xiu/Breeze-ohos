@@ -590,8 +590,6 @@ export struct CloudPage {
     Text(this.nameOf(this.caps[i]))
       .fontSize(Type.bodyM)
       .fontColor(this.sourceIndex === i ? Theme.white : Theme.text1(this.isDark))
-      // re-ui 二轮（缺陷④补漏）：图源 chip 按压反馈（0.96 缩放，同 view/discover/DiscoverPage.ets chipPressed）
-      .stateStyles({ pressed: this.chipPressed })
       .backgroundColor(this.sourceIndex === i ? Theme.brandOf(this.isDark) : Theme.fillColor(this.isDark))
       .borderRadius(Rad.md)
       .height(32)
@@ -770,12 +768,4 @@ export struct CloudPage {
     .backgroundColor(Theme.background(this.isDark))
   }
 
-  /**
-   * re-ui 二轮（缺陷④补漏）：图源 chip 按压态。只缩放不刷底色 —— 选中态那枚品牌实底会被
-   * normal 键刷没 ⇒ 刻意不给 normal；@Styles 体内一次 this 都不读。
-   */
-  @Styles
-  chipPressed() {
-    .scale({ x: 0.96, y: 0.96 })
-  }
 }

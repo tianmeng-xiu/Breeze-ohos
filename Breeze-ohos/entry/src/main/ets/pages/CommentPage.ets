@@ -194,8 +194,6 @@ struct CommentRowView {
             Text(this.hasReplies ? '收起回复' : ('查看 ' + this.item.replyCount + ' 条回复'))
               .fontSize(Type.bodyS)
               .fontColor(Theme.brandOf(this.isDark))
-            // re-ui 二轮（缺陷④补漏）：文字链接按压态（@Styles textPressed 见本组件末尾）
-            .stateStyles({ pressed: this.textPressed })
               .onClick(() => {
                 this.onToggle();
               })
@@ -211,8 +209,6 @@ struct CommentRowView {
             .fontSize(Type.bodyS)
             .fontColor(this.canReply && this.item.id.length > 0 ? Theme.brandOf(this.isDark) : Theme.text3(this.isDark))
             .padding({ left: 10, right: 2, top: 2, bottom: 2 })
-            // re-ui 二轮（缺陷④补漏）：文字链接按压态（@Styles textPressed 见本组件末尾）
-            .stateStyles({ pressed: this.textPressed })
             .onClick(() => {
               if (this.posting) {
                 promptAction.showToast({ message: '上一条还在提交，请稍候', duration: 1600 });
@@ -259,16 +255,6 @@ struct CommentRowView {
     .padding({ bottom: this.isReply ? 0 : 14 })
   }
 
-  /**
-   * re-ui 二轮（缺陷④补漏）：纯文字点按项的按压反馈（官方多态样式 stateStyles @since 8）。
-   * 这类文字链接没有底色，淡品牌底看不见 ⇒ 用 0.96 缩放，与 view/discover/DiscoverPage.ets
-   * 图源 chip 的 chipPressed 同一档。@Styles 体内一次 this 都不读；刻意不给 normal ——
-   * 给了会把常态属性盖掉。
-   */
-  @Styles
-  textPressed() {
-    .scale({ x: 0.96, y: 0.96 })
-  }
 }
 
 @Entry
@@ -655,8 +641,6 @@ struct CommentPage {
         .textAlign(TextAlign.Start)
         .backgroundColor(Theme.fillColor(this.isDark))
         .borderRadius(Rad.circle)
-        // re-ui 二轮（缺陷④补漏）：底部输入药丸按压态（有底色 ⇒ 淡品牌底，与 pages/SettingPage.ets rowPressed 同口径）
-        .stateStyles({ pressed: this.fieldPressed })
         .onClick(() => {
           if (!this.canCommentComic) {
             promptAction.showToast({ message: '该图源未开放评论', duration: 2200 });
@@ -668,8 +652,6 @@ struct CommentPage {
         .fontSize(Type.bodyM)
         .fontColor(this.canCommentComic && !this.posting ? Theme.brandOf(this.isDark) : Theme.text3(this.isDark))
         .padding({ left: 12, right: 2, top: 10, bottom: 10 })
-        // re-ui 二轮（缺陷④补漏）：可点项按压态（@Styles 见本 struct 末尾）
-        .stateStyles({ pressed: this.textPressed })
         .onClick(() => {
           if (!this.canCommentComic) {
             promptAction.showToast({ message: '该图源未开放评论', duration: 2200 });
@@ -895,8 +877,6 @@ struct CommentPage {
                     Text('加载更多')
                       .fontSize(Type.bodyM)
                       .fontColor(Theme.brandOf(this.isDark))
-                      // re-ui 二轮（缺陷④补漏）：文字链接按压态
-                      .stateStyles({ pressed: this.textPressed })
                       .onClick(() => {
                         this.loadMore();
                       })
@@ -937,24 +917,5 @@ struct CommentPage {
     .height('100%')
   }
 
-  /**
-   * re-ui 二轮（缺陷④补漏）：纯文字点按项的按压反馈（官方多态样式 stateStyles @since 8）。
-   * 这类文字链接没有底色，淡品牌底看不见 ⇒ 用 0.96 缩放，与 view/discover/DiscoverPage.ets
-   * 图源 chip 的 chipPressed 同一档。@Styles 体内一次 this 都不读；刻意不给 normal ——
-   * 给了会把常态属性盖掉。
-   */
-  @Styles
-  textPressed() {
-    .scale({ x: 0.96, y: 0.96 })
-  }
 
-  /**
-   * re-ui 二轮（缺陷④补漏）：底部输入药丸按压态。有底色的可点面淡一层品牌底
-   * （Theme.pressTint 是常量，@Styles 体内一次 this 都不读）；刻意不给 normal ——
-   * 给了会把常态的 fillColor 背景盖掉。
-   */
-  @Styles
-  fieldPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 }

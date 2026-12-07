@@ -118,16 +118,6 @@ export struct BreezeTopBar {
     return Theme.fillColor(this.isDark);
   }
 
-  /**
-   * 按压态衬底：品牌淡底强档。
-   * ★ 官方多态样式 stateStyles（@since 8，polymorphic-style 规范页）—— 与 clickEffect 叠加使用：
-   *   clickEffect 负责水波扩散，stateStyles 负责颜色反馈；两者不冲突（一个是形变一个是填色）。
-   * ★ @Styles 内只能写通用属性，这里只给 backgroundColor，符合约束。
-   */
-  @Styles
-  discPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 
   // re-ui 明确**不加**顶栏分隔线：上一版就是因为在实底顶栏下画了一条线被用户否掉
   // （「不要明显分割线」），实底与页面底色本身有色差，够分离了。
@@ -154,9 +144,7 @@ export struct BreezeTopBar {
           .accessibilityText('返回')
           .borderRadius(Rad.circle)
           .backgroundColor(this.discNormal())
-          // ★ stateStyles 只给 pressed：留空 normal 才会沿用上面 .backgroundColor 的常态值
           //   （给了 normal 就会盖掉常态底，圆形衬底直接消失）
-          .stateStyles({ pressed: this.discPressed })
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => {
             this.onBack();
@@ -207,9 +195,7 @@ export struct BreezeTopBar {
           .accessibilityText('搜索')
           .borderRadius(Rad.circle)
           .backgroundColor(this.discNormal())
-          // ★ stateStyles 只给 pressed：留空 normal 才会沿用上面 .backgroundColor 的常态值
           //   （给了 normal 就会盖掉常态底，圆形衬底直接消失）
-          .stateStyles({ pressed: this.discPressed })
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => {
             this.onSearch();

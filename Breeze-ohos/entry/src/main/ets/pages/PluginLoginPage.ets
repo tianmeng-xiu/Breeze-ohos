@@ -985,7 +985,6 @@ struct PluginLoginPage {
                 .borderRadius(Rad.sm)
                 .objectFit(ImageFit.Contain)
                 // re-ui 二轮（缺陷④补漏）：可点缩略图按压反馈
-                .stateStyles({ pressed: this.tapPressed })
                 .onClick(() => {
                   this.fetchCaptcha(this.fieldOf(key));
                 })
@@ -1000,7 +999,6 @@ struct PluginLoginPage {
                 .backgroundColor(Theme.fillColor(this.isDark))
                 .borderRadius(Rad.sm)
                 // re-ui 二轮（缺陷④补漏）：获取验证码 / 点击重试 按压反馈
-                .stateStyles({ pressed: this.tapPressed })
                 .onClick(() => {
                   this.fetchCaptcha(this.fieldOf(key));
                 })
@@ -1273,12 +1271,4 @@ struct PluginLoginPage {
     .alignContent(Alignment.Center)
   }
 
-  /**
-   * re-ui 二轮（缺陷④补漏）：可点缩略图与验证码占位的按压态。只给 pressed、一次 this 都不读，
-   * 与 pages/SettingPage.ets 的 rowPressed、DiscoverPage 的 chipPressed 同一口径。
-   */
-  @Styles
-  tapPressed() {
-    .scale({ x: 0.96, y: 0.96 })
-  }
 }

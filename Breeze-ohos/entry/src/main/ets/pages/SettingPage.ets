@@ -449,19 +449,13 @@ struct SettingPage {
     .padding({ top: Gap.md, bottom: Gap.md })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
-    // re-ui 二轮（缺陷④）：设置行补按压态。@Styles 体内一次 this 都不读（用 Theme.pressTint），
     // 且刻意**不给 normal** —— 给了会把节点常态背景盖掉（与 BreezeTopBar/MinePage 同一口径）。
-    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
   }
 
   /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
-  @Styles
-  rowPressed() {
-    .backgroundColor(Theme.pressTint)
-  }
 
   @Builder
   SwitchRow(title: string, sub: string, isOn: boolean) {
