@@ -75,6 +75,58 @@ export class Anim {
     return curves.cubicBezierCurve(0.33, 1, 0.68, 1);
   }
 
+  // ---------------- re-ui 新增曲线 ----------------
+  /**
+   * 柔和弹簧（re-ui：卡片/托盘进场与按压回弹）。比 curveTabSwitch 更松（response 0.42 /
+   * damping 0.72）⇒ 有轻微过冲，用于"东西落位"的观感；页签仍用更紧的那档，避免连点发飘。
+   */
+  static curveSoftSpring(): curves.ICurve {
+    return curves.springMotion(0.42, 0.72);
+  }
+
+  /** 快出曲线（re-ui：顶栏实底/透明切换、折叠展开）：cubicBezier(0.2,0,0,1) */
+  static curveSnappy(): curves.ICurve {
+    return curves.cubicBezierCurve(0.2, 0, 0, 1);
+  }
+
+  /** 减速曲线（re-ui：进场尾段，位移收得住）：cubicBezier(0.16,1,0.3,1) */
+  static curveDecel(): curves.ICurve {
+    return curves.cubicBezierCurve(0.16, 1, 0.3, 1);
+  }
+
+  // ---------------- re-ui 新增：错峰进场 ----------------
+  /**
+   * 错峰步长（ms）：列表项按序号乘这个值作 delay。上限见 Anim.staggerCap。
+   * 取 26 = 一屏 12 项落在 ~300 ms 内，比整屏同帧进场柔和但不会让人觉得卡。
+   */
+  static readonly staggerStep: number = 26;
+  /** 错峰封顶项数：超过这一项不再累加 delay（长列表尾部不该等半秒才出现） */
+  static readonly staggerCap: number = 12;
+
+  /**
+   * 列表项进场（透明度 + 上移 12vp + 按序号错峰 delay）。
+   * ★ delay 只作用于**首次挂载**的进场；离场也用同一个 effect 时会带 delay，
+   *   所以删除动画的场合（移出书架）交给调用方自己选不带 delay 的档位。
+   */
+  static staggerIn(index: number, dur?: number): TransitionEffect {
+    const d: number = Math.max(0, index);
+    const capped: number = d > Anim.staggerCap ? Anim.staggerCap : d;
+    return TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ y: 12 }))
+      .animation({
+        duration: dur ?? Anim.contentIn,
+        curve: Anim.curveDecel(),
+        delay: capped * Anim.staggerStep
+      });
+  }
+
+  /** 不带 delay 的进场（用于会被反复增删的项，避免离场拖 delay） */
+  static plainIn(dur?: number): TransitionEffect {
+    return TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ y: 12 }))
+      .animation({ duration: dur ?? Anim.contentIn, curve: Anim.curveDecel() });
+  }
+
   // ---------------- 闸门与入口 ----------------
   /** 动效总闸：恒 false（见文件头说明 —— 系统缩放 API 已废弃不可读，无替代） */
   static readonly disabled: boolean = false;
@@ -99,6 +151,22 @@ export class Anim {
     c.animateTo({ duration: dur, curve: curve ?? Anim.curveEaseOut() }, () => {
       op();
     });
+  }
+
+  /**
+   * re-ui 关键帧入口：走 UIContext.keyframeAnimateTo（@since 11，UIContext.d.ts:4926）。
+   * 未绑定 UIContext / dur 全 0 ⇒ 逐帧直接执行各 keyframe 的 event（不动画），与 to() 同口径。
+   * 用途：三态视图的托盘"落位一拍"（缩放 0.92 → 1.04 → 1），单靠 animateTo 的两段做不出来。
+   */
+  static keyframe(param: KeyframeAnimateParam, keyframes: KeyframeState[]): void {
+    const c: UIContext | null = Anim.ctx;
+    if (Anim.disabled || c === null) {
+      for (let i = 0; i < keyframes.length; i++) {
+        keyframes[i].event();
+      }
+      return;
+    }
+    c.keyframeAnimateTo(param, keyframes);
   }
 
   // ---------------- 顶栏滚动进度（C6-① → C5 消费） ----------------

@@ -31,7 +31,8 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { Logger } from '../../util/Logger';
-import { Theme, Dim } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
+import { stateGlyphRes } from '../common/StateViews';
 import { Anim } from '../common/Anim';
 import { TabAutoHide } from '../common/TabAutoHide';
 import { BreezeHost } from '../../util/BreezeHost';
@@ -244,58 +245,109 @@ export struct MinePage {
     });
   }
 
+  /**
+   * 分组卡片：分组小标题 + 圆角卡片 + 设置行。
+   * re-ui 视觉重做（不改数据与回调）：
+   *  · 分组小标题走 Caption_L + 字距 + 品牌标记条（与发现页同一套分段语言）；
+   *  · 每行前置一枚 28×28 圆角图标托盘（官方 SymbolGlyph），设置页从"一列纯文字"变成可扫读的图标列；
+   *  · 行尾箭头改 SymbolGlyph(chevron_right)，与顶栏/发现页同一套符号；
+   *  · 卡片圆角走 Rad.card、描边走 Theme.strokeCard、投影走 Theme.shadowCard —— 全部令牌化。
+   * ⚠ 这里**不用** .systemMaterial：材质与 backgroundColor、borderColor、borderWidth、shadow 互斥（common.d.ts:22642），
+   *   而设置卡的实底 + 描边 + 投影正是它的视觉主体，取舍取后者（材质留给底栏/顶栏/三态托盘那几处）。
+   */
   @Builder
   GroupCard(title: string, items: MineMenuItem[]) {
     Column() {
-      Text(title)
-        .fontSize(13)
-        .fontColor(Theme.text2(this.isDark))
-        .width('100%')
-        .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: 6 })
-        .textAlign(TextAlign.Start)
+      Row() {
+        Column()
+          .width(3)
+          .height(12)
+          .borderRadius(2)
+          .backgroundColor(Theme.brandOf(this.isDark))
+          .margin({ right: Gap.xs + 2 })
+        Text(title)
+          .fontSize(Type.captionL)
+          .fontWeight(Type.captionLWeight)
+          .fontColor(Theme.text2(this.isDark))
+          .letterSpacing(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.group, bottom: Gap.sm })
 
       Column() {
         ForEach(items, (it: MineMenuItem) => {
-          Column() {
-            Row() {
-              Text(it.label)
-                .fontSize(15)
-                .fontColor(Theme.text1(this.isDark))
-                .layoutWeight(1)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-              Text(it.subOf())
-                .fontSize(13)
-                .fontColor(Theme.text3(this.isDark))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .margin({ left: 8, right: 4 })
-
-              Text('›')
-                .fontSize(18)
-                .fontColor(Theme.text3(this.isDark))
+          Row() {
+            // 图标托盘：淡底 + 品牌色符号。未给 glyph 的行不画托盘，文字自然顶到左边距。
+            if (it.glyph.length > 0) {
+              Stack() {
+                SymbolGlyph(stateGlyphRes(it.glyph))
+                  .fontSize(Dim.iconSm + 2)
+                  .fontColor([Theme.brandOf(this.isDark)])
+                  .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(Rad.sm)
+              .backgroundColor(Theme.brandTint(this.isDark))
+              .margin({ right: Gap.md })
             }
-            .width('100%')
-            .height(Dim.menuItemH)
-            .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
-            .alignItems(VerticalAlign.Center)
-            // C6-②：设置行点按反馈
-            .clickEffect({ level: ClickEffectLevel.LIGHT })
-            .onClick(() => {
-              it.onTap();
-            })
-            .backgroundColor(Theme.cardColor(this.isDark))
 
-            // 第 5 条(1)：卡片底色与页面底色已有层次，不再画明显分割线，行距由 padding 提供
+            Text(it.label)
+              .fontSize(Type.subtitleM)
+              .fontWeight(Type.subtitleMWeight)
+              .fontColor(Theme.text1(this.isDark))
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            Text(it.subOf())
+              .fontSize(Type.bodyS)
+              .fontColor(Theme.text3(this.isDark))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .margin({ left: Gap.sm, right: Gap.xs })
+
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(Dim.iconSm)
+              .fontColor([Theme.text3(this.isDark)])
+              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
           }
           .width('100%')
+          .height(Dim.menuItemH)
+          .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
+          .alignItems(VerticalAlign.Center)
+          // C6-②：设置行点按反馈
+          .clickEffect({ level: ClickEffectLevel.LIGHT })
+          // re-ui：按压整行时淡一层品牌底（stateStyles 只给 pressed，理由见 DiscoverPage.chipPressed）
+          .stateStyles({ pressed: this.rowPressed })
+          .onClick(() => {
+            it.onTap();
+          })
+          .backgroundColor(Theme.cardColor(this.isDark))
+
+          // 第 5 条(1)：卡片底色与页面底色已有层次，不再画明显分割线，行距由 padding 提供
         }, (it: MineMenuItem) => it.label + '|' + it.subOf())
       }
-      .borderRadius(Dim.radius)
+      .borderRadius(Rad.card)
       .clip(true)
+      // re-ui：卡片描边 + 极淡投影（浅色档卡片是纯白，不描边会和页面灰底糊在一起）
+      .borderWidth(0.5)
+      .borderColor(Theme.strokeCard(this.isDark))
+      .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
+      .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
     }
     .width('100%')
+  }
+
+  /**
+   * re-ui：设置行按压态（只给淡底填色，不改高度，避免与 clickEffect 的缩放打架）。
+   * ★ 体内一次 this 都不读（用 Theme.pressTint 常量）：@Styles 官方限制里"不支持参数"，
+   *   对 this 的支持各版本表现不一，能不依赖就不依赖。
+   */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 
   build() {
@@ -309,12 +361,12 @@ export struct MinePage {
               return this.scrollModeText();
             }, () => {
               this.pickScrollMode();
-            }),
+            }, 'book'),
             new MineMenuItem('图片适配', (): string => {
               return '适应宽度';
             }, () => {
               this.toast('图片适配将在阅读器内设置');
-            })
+            }, 'picture')
           ])
 
           // BUG5：占用是真统计值，失败/未就绪时文案本身就是「点此重试」，点击再统计一次
@@ -327,12 +379,12 @@ export struct MinePage {
               router.pushUrl({ url: 'pages/CacheManagerPage' }).catch((err: Object): void => {
                 Logger.ex('打开缓存管理页失败', err as Object);
               });
-            }),
+            }, 'storage'),
             new MineMenuItem('清理缓存', (): string => {
               return '';
             }, () => {
               this.clearCache();
-            })
+            }, 'trash')
           ])
 
           this.GroupCard('记录', [
@@ -340,7 +392,7 @@ export struct MinePage {
               return this.countText(this.readCount);
             }, () => {
               router.pushUrl({ url: 'pages/HistoryPage' });
-            })
+            }, 'history')
           ])
 
           // s14 第 2 条：云收藏从底栏撤下后在这一行进（label 逐字 = 从云端同步）。
@@ -350,7 +402,7 @@ export struct MinePage {
               return '';
             }, (): void => {
               router.pushUrl({ url: 'pages/CloudSyncPage' });
-            })
+            }, 'cloud')
           ])
 
           this.GroupCard('插件', [
@@ -358,13 +410,13 @@ export struct MinePage {
               return '';
             }, () => {
               router.pushUrl({ url: 'pages/PluginManagerPage' });
-            }),
+            }, 'plugin'),
             // s7a：宿主级设置页（外观模式、阅读方向、放大点按平移、UA、Cookie、图片缓存统计与清理）
             new MineMenuItem('通用设置', (): string => {
               return '';
             }, () => {
               router.pushUrl({ url: 'pages/SettingPage' });
-            })
+            }, 'settings')
           ])
 
           // 第 9 条：「版本」与「开源许可」合并成一条「关于」—— 两行原本都 pushUrl 同一个 pages/AboutPage，是纯重复入口。
@@ -374,16 +426,17 @@ export struct MinePage {
               return this.versionText;
             }, (): void => {
               router.pushUrl({ url: 'pages/AboutPage' });
-            })
+            }, 'about')
           ])
 
           Text('Breeze · HarmonyOS Next')
-            .fontSize(12)
+            .fontSize(Type.captionL)
             .fontColor(Theme.text3(this.isDark))
             .width('100%')
             .textAlign(TextAlign.Center)
+            .letterSpacing(1)
             // C6-④：底部预留（悬浮胶囊 16 + 56），原 24 改成 contentBottomReserve
-            .margin({ top: 24, bottom: Dim.contentBottomReserve })
+            .margin({ top: Gap.xl, bottom: Dim.contentBottomReserve })
             // 要求8（s8）曾让页脚也跳关于页；第 9 条把关于入口收敛成一项，这条已被下面的注释作废
             // 第 9 条：去掉 .clickEffect 与 .onClick（与关于分组同页 = 第二个重复入口）；要求8 的「点击关于进新页」
             //          由上面那条「关于」承担，语义没丢。
@@ -404,6 +457,9 @@ export struct MinePage {
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.background(this.isDark))
+    // re-ui：页面根背景叠一层官方线性渐变做氛围光（Theme.ambientGrad，三张一级页同源）。
+    // 首档与页面底色同色 ⇒ 顶栏下沿不会切出一道横向亮度接缝；光带峰在页高 12%、52% 处归底。
+    .linearGradient({ angle: 180, colors: Theme.ambientGrad(this.isDark) })
   }
 }
 
@@ -418,10 +474,17 @@ export class MineMenuItem {
   label: string;
   subOf: () => string;
   onTap: () => void;
+  /**
+   * re-ui 新增：图标托盘的符号名（stateGlyphRes 的键，不是裸 symbol 名）。
+   * 缺省空串 = 该行不画托盘。所有出现过的取值都已在 sysResource.js 里核实存在
+   * （写错名字 ArkTS 报 10903329 Unknown resource name，出包直接失败）。
+   */
+  glyph: string;
 
-  constructor(label: string, subOf: () => string, onTap: () => void) {
+  constructor(label: string, subOf: () => string, onTap: () => void, glyph: string = '') {
     this.label = label;
     this.subOf = subOf;
     this.onTap = onTap;
+    this.glyph = glyph;
   }
 }

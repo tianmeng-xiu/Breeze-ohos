@@ -20,7 +20,7 @@
  */
 
 import { common } from '@kit.AbilityKit';
-import { Theme, Dim } from './Theme';
+import { Theme, Dim, Type, Gap, Rad } from './Theme';
 import { SafeAreaUtil } from './SafeArea';
 import { SurfaceMaterial } from './Material';
 import { TextConvert } from '../../util/TextConvert';
@@ -109,6 +109,29 @@ export struct BreezeTopBar {
     return this.flatBackground ? Theme.background(this.isDark) : Theme.cardColor(this.isDark);
   }
 
+  // ============ re-ui：图标按钮的圆形衬底与按压态 ============
+  /**
+   * 常态衬底色。旧版两个图标按钮是"裸图标"，没有可点范围的暗示；
+   * 这里给一层极淡圆形衬底（Theme.fill = 5%/10% 中性），点起来才有"这是个按钮"的反馈。
+   */
+  private discNormal(): string {
+    return Theme.fillColor(this.isDark);
+  }
+
+  /**
+   * 按压态衬底：品牌淡底强档。
+   * ★ 官方多态样式 stateStyles（@since 8，polymorphic-style 规范页）—— 与 clickEffect 叠加使用：
+   *   clickEffect 负责水波扩散，stateStyles 负责颜色反馈；两者不冲突（一个是形变一个是填色）。
+   * ★ @Styles 内只能写通用属性，这里只给 backgroundColor，符合约束。
+   */
+  @Styles
+  discPressed() {
+    .backgroundColor(Theme.pressTint)
+  }
+
+  // re-ui 明确**不加**顶栏分隔线：上一版就是因为在实底顶栏下画了一条线被用户否掉
+  // （「不要明显分割线」），实底与页面底色本身有色差，够分离了。
+
   build() {
     Column() {
       Row() {
@@ -128,7 +151,12 @@ export struct BreezeTopBar {
           }
           .width(Dim.backHit)
           .height(Dim.backHit)
-          .borderRadius(Dim.backHit / 2)
+          .accessibilityText('返回')
+          .borderRadius(Rad.circle)
+          .backgroundColor(this.discNormal())
+          // ★ stateStyles 只给 pressed：留空 normal 才会沿用上面 .backgroundColor 的常态值
+          //   （给了 normal 就会盖掉常态底，圆形衬底直接消失）
+          .stateStyles({ pressed: this.discPressed })
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => {
             this.onBack();
@@ -136,8 +164,10 @@ export struct BreezeTopBar {
         }
 
         Text(this.cvtShow(this.title))
-          .fontSize(Dim.topBarTitle)
-          .fontWeight(FontWeight.Medium)
+          // re-ui：字号与字重改用官方 design.font 的 Title_S（20 / Bold）。
+          // 旧版 20fp Medium 是手抄值；Title 系按规范必须 Bold，故这里跟着规范走 Bold。
+          .fontSize(Type.titleS)
+          .fontWeight(Type.titleSWeight)
           .fontColor(Theme.text1(this.isDark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -150,8 +180,9 @@ export struct BreezeTopBar {
 
         if (this.actionText.length > 0) {
           Text(this.actionText)
-            .fontSize(14)
-            .fontColor(Theme.brand)
+            .fontSize(Type.subtitleS)
+            .fontWeight(Type.subtitleSWeight)
+            .fontColor(Theme.brandOf(this.isDark))
             .maxLines(1)
             .textAlign(TextAlign.End)
             .height(Dim.backHit)
@@ -168,12 +199,17 @@ export struct BreezeTopBar {
           // 不自绘 Path ⇒ 明暗两套主题与线宽都由系统保证。
           Stack() {
             SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(21)
+              .fontSize(Dim.iconSearch)
               .fontColor([Theme.text1(this.isDark)])
           }
           .width(Dim.backHit)
           .height(Dim.backHit)
-          .borderRadius(Dim.backHit / 2)
+          .accessibilityText('搜索')
+          .borderRadius(Rad.circle)
+          .backgroundColor(this.discNormal())
+          // ★ stateStyles 只给 pressed：留空 normal 才会沿用上面 .backgroundColor 的常态值
+          //   （给了 normal 就会盖掉常态底，圆形衬底直接消失）
+          .stateStyles({ pressed: this.discPressed })
           .clickEffect({ level: ClickEffectLevel.LIGHT })
           .onClick(() => {
             this.onSearch();
@@ -195,7 +231,10 @@ export struct BreezeTopBar {
     .width('100%')
     // R6：玻璃档与实底档二选一。玻璃档 backgroundColor 传 Transparent（不给真实填充），
     // 实底档 systemMaterial 传 undefined（SDK 声明允许 undefined ⇒ 属性不生效）
-    .systemMaterial(this.useGlass() ? SurfaceMaterial.topBarMaterial(this.isDark) : undefined)
+    // re-ui：玻璃档换成 topBarMaterialLight() —— 同一档 THIN 材质，多带一个官方
+    // ImmersiveOptions.lightEffect（触摸时材质表面动态光感，@since 26.0.0）。工厂内部
+    // try/catch：这台 ROM 若不认 lightEffect 会自动退回不带光感的 immersive，不会崩。
+    .systemMaterial(this.useGlass() ? SurfaceMaterial.topBarMaterialLight(this.isDark) : undefined)
     .backgroundColor(this.useGlass() ? Color.Transparent : this.solidBg())
   }
 }

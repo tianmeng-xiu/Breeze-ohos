@@ -16,7 +16,7 @@
 
 import { router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Theme, Dim } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
 import { Anim } from '../common/Anim';
 import { TabAutoHide } from '../common/TabAutoHide';
 import { LoadingView, EmptyView, ErrorView } from '../common/StateViews';
@@ -262,18 +262,33 @@ export struct DiscoverPage {
     return this.sources[i].id;
   }
 
+  /**
+   * re-ui：图源 chip 的按压态（官方多态样式 stateStyles @since 8）。
+   * ★ 只给 pressed，不给 normal —— 给了 normal 会盖掉上面的常态 backgroundColor，
+   *   选中态的品牌实底会被直接刷没（这是 @Styles 的已知行为）。
+   */
+  @Styles
+  chipPressed() {
+    .scale({ x: 0.96, y: 0.96 })
+  }
+
   @Builder
   SourceChip(i: number) {
     Text(this.sourceName(i))
-      .fontSize(13)
+      // re-ui：图源切换条按官方 Chip 观感重做 —— 胶囊圆角 + 选中态品牌实底 + 按压态反馈。
+      // 字号走 Subtitle_S（14/Medium，规范里"可选中筛选项"这一档），不再手抄 13fp。
+      .fontSize(Type.subtitleS)
+      .fontWeight(Type.subtitleSWeight)
       .fontColor(this.sourceIndex === i ? Theme.white : Theme.text1(this.isDark))
-      .backgroundColor(this.sourceIndex === i ? Theme.brand : Theme.fillColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .backgroundColor(this.sourceIndex === i ? Theme.brandOf(this.isDark) : Theme.fillColor(this.isDark))
+      .borderRadius(Rad.pill)
       .height(32)
-      .padding({ left: 14, right: 14 })
-      .margin({ right: 8 })
+      .padding({ left: Gap.md, right: Gap.md })
+      .margin({ right: Gap.sm })
       .maxLines(1)
       .textAlign(TextAlign.Center)
+      .stateStyles({ pressed: this.chipPressed })
+      .clickEffect({ level: ClickEffectLevel.LIGHT })
       .onClick(() => {
         if (this.sourceIndex !== i) {
           // A1：选中态换色走 Anim.to ⇒ backgroundColor/fontColor 为可动画属性，220ms 平滑过渡
@@ -292,25 +307,36 @@ export struct DiscoverPage {
   @Builder
   RankRow(item: MangaSummary, rank: number) {
     Row() {
+      // re-ui：名次改成 24×24 圆角托盘 —— 前三名品牌淡底 + 品牌字，其余中性淡底 + 三级文字。
+      // 旧版只是一个橙色数字，前三与第四名之后在视觉权重上几乎没差别。
       Text(`${rank}`)
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(rank <= 3 ? Theme.warning : Theme.text3(this.isDark))
+        .fontSize(Type.bodyM)
+        .fontWeight(Type.subtitleSWeight)
+        .fontColor(rank <= 3 ? Theme.brandOf(this.isDark) : Theme.text3(this.isDark))
         .width(24)
+        .height(24)
         .textAlign(TextAlign.Center)
+        .backgroundColor(rank <= 3 ? Theme.brandTint(this.isDark) : Theme.fillColor(this.isDark))
+        .borderRadius(Rad.sm)
 
       Image(item.coverUrl.length > 0 ? item.coverUrl : $r('app.media.ic_app'))
         .width(44)
         .height(58)
         .objectFit(ImageFit.Cover)
-        .borderRadius(6)
+        .borderRadius(Rad.sm)
         .backgroundColor(Theme.coverColor(this.isDark))
-        .margin({ left: 4, right: 12 })
+        .margin({ left: Gap.md, right: Gap.md })
         .draggable(false)
+        // re-ui：与书架同一套 —— 官方图片内容过渡（淡入而非硬切）+ 极淡投影抬层次
+        .contentTransition(ContentTransitionEffect.OPACITY)
+        .shadow({ radius: Gap.sm, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
 
       Column() {
         Text(this.cvtShow(item.title))
-          .fontSize(14)
+          // re-ui：列表主标题走 Subtitle_S（14/Medium）—— 旧版 14/Regular 与副标题只差颜色，
+          // 按 design.font 规范主副标题应有字重差（Subtitle 系 Medium、Body 系 Regular）。
+          .fontSize(Type.subtitleS)
+          .fontWeight(Type.subtitleSWeight)
           .fontColor(Theme.text1(this.isDark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -318,21 +344,24 @@ export struct DiscoverPage {
           .textAlign(TextAlign.Start)
 
         Text(item.author.length > 0 ? item.author : '佚名')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text2(this.isDark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .margin({ top: 4 })
+          .margin({ top: Gap.xs })
           .width('100%')
           .textAlign(TextAlign.Start)
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      Text('›')
-        .fontSize(20)
-        .fontColor(Theme.text3(this.isDark))
-        .margin({ left: 8 })
+      // re-ui：行尾箭头换官方 SymbolGlyph（chevron_right，已在 sysResource.js 里核实存在），
+      // 不再用全角'›'字符 —— 字符箭头在不同字重下基线会飘，符号图标与顶栏图标同一套视觉。
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(Dim.iconSm)
+        .fontColor([Theme.text3(this.isDark)])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        .margin({ left: Gap.sm })
     }
     .width('100%')
     .height(Dim.listItemH)
@@ -378,9 +407,7 @@ export struct DiscoverPage {
         LoadingView({ text: '正在加载…' })
           .layoutWeight(1)
           // A1：四内容分支互切统一淡入上浮（赋值端已包 Anim.to，这里声明进出场效果）
-          .transition(TransitionEffect.OPACITY
-            .combine(TransitionEffect.translate({ y: 8 }))
-            .animation({ duration: Anim.contentIn, curve: Anim.curveEaseOut() }))
+          .transition(Anim.plainIn())
       } else if (this.errorMsg.length > 0) {
         ErrorView({
           msg: this.errorMsg,
@@ -389,28 +416,35 @@ export struct DiscoverPage {
           }
         })
           .layoutWeight(1)
-          .transition(TransitionEffect.OPACITY
-            .combine(TransitionEffect.translate({ y: 8 }))
-            .animation({ duration: Anim.contentIn, curve: Anim.curveEaseOut() }))
+          .transition(Anim.plainIn())
       } else if (this.items.length === 0) {
         EmptyView({ text: '该图源暂无榜单' })
           .layoutWeight(1)
-          .transition(TransitionEffect.OPACITY
-            .combine(TransitionEffect.translate({ y: 8 }))
-            .animation({ duration: Anim.contentIn, curve: Anim.curveEaseOut() }))
+          .transition(Anim.plainIn())
       } else {
         List({ space: 0, scroller: this.listScroller }) {
           ListItem() {
             Row() {
-              Text('排行榜')
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Theme.text2(this.isDark))
-                .layoutWeight(1)
-                .textAlign(TextAlign.Start)
+              // re-ui：分组小标题走 Caption_L（12/Medium）+ 加宽字距（官方分组标题做法），
+              // 并在文案前点一枚 3×12 品牌色标记条，替代刚被删掉的那条分割线的分段职责。
+              Row() {
+                Column()
+                  .width(3)
+                  .height(12)
+                  .borderRadius(2)
+                  .backgroundColor(Theme.brandOf(this.isDark))
+                  .margin({ right: Gap.xs + 2 })
+                Text('排行榜')
+                  .fontSize(Type.captionL)
+                  .fontWeight(Type.captionLWeight)
+                  .fontColor(Theme.text2(this.isDark))
+                  .letterSpacing(1)
+              }
+              .layoutWeight(1)
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
-            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10, bottom: 6 })
+            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.md, bottom: Gap.sm })
             .alignItems(VerticalAlign.Center)
           }
 
@@ -418,10 +452,9 @@ export struct DiscoverPage {
             ListItem() {
               this.RankRow(item, index + 1);
             }
-            // C6-③：榜单行进场淡入上浮（A6 220ms）
-            .transition(TransitionEffect.OPACITY
-              .combine(TransitionEffect.translate({ y: 12 }))
-              .animation({ duration: Anim.contentIn, curve: Anim.curveEaseOut() }))
+            // C6-③：榜单行进场淡入上浮。re-ui：换 Anim.staggerIn(index) —— 逐行错峰 26ms，
+            // 榜单"往下铺"而不是整列同时闪现（前 12 行之后的 delay 封顶，长列表尾部不排队）。
+            .transition(Anim.staggerIn(index))
             // C6-②：点按反馈
             .clickEffect({ level: ClickEffectLevel.LIGHT })
             .onClick(() => {
@@ -453,5 +486,8 @@ export struct DiscoverPage {
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.background(this.isDark))
+    // re-ui：页面根背景叠一层官方线性渐变做氛围光（Theme.ambientGrad，三张一级页同源）。
+    // 首档与页面底色同色 ⇒ 顶栏下沿不会切出一道横向亮度接缝；光带峰在页高 12%、52% 处归底。
+    .linearGradient({ angle: 180, colors: Theme.ambientGrad(this.isDark) })
   }
 }

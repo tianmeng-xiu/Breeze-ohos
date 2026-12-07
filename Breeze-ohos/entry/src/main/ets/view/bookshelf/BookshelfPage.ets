@@ -15,7 +15,7 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { Theme, Dim } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
 import { Anim } from '../common/Anim';
 import { TabAutoHide } from '../common/TabAutoHide';
 import { LoadingView, EmptyView, ErrorView } from '../common/StateViews';
@@ -239,9 +239,15 @@ export struct BookshelfPage {
           .width('100%')
           .aspectRatio(Dim.coverRatio)
           .objectFit(ImageFit.Cover)
-          .borderRadius(Dim.coverRadius)
+          .borderRadius(Rad.sm)
           .backgroundColor(Theme.coverColor(this.isDark))
           .draggable(false)
+          // re-ui：封面换官方图片内容过渡（@since 21，image.d.ts:1722）—— 占位色 → 真图
+          // 淡入而非硬切；配合下方 1px 内描边，浅色模式下封面不再"糊"进白底。
+          .contentTransition(ContentTransitionEffect.OPACITY)
+          // re-ui：一层极淡投影把封面从页面底色上"抬"起来。画在 Image 本身（不是外层 Stack）
+          // 才会跟随封面圆角，画在 Stack 上会得到一圈直角方影。阴影色走 Theme.shadowCard。
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
           // s30 第 7 条「从哪来、到哪去」：这枚封面与详情页头图共享同一条转场线（id 规则 =
           // 'cover_' + sourceId + '_' + 作品 id，两边必须逐字符一致；带 sourceId 是因为不同源的
           // 作品 id 会撞号）。API = sharedTransition（common.d.ts:20241，@since 7，classic router 兼容）。
@@ -261,25 +267,28 @@ export struct BookshelfPage {
           })
 
         if (progress.length > 0) {
+          // re-ui：进度角标改成「胶囊 + 品牌淡光」，字号走 Caption_M，间距走 Gap/Rad 令牌
           Text(progress)
-            .fontSize(10)
+            .fontSize(Type.captionM)
+            .fontWeight(Type.captionLWeight)
             .fontColor(Theme.white)
             .backgroundColor(Theme.scrim)
-            .borderRadius(6)
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .margin({ right: 6, bottom: 6 })
+            .borderRadius(Rad.pill)
+            .padding({ left: Gap.sm, right: Gap.sm, top: Gap.xs / 2, bottom: Gap.xs / 2 })
+            .margin({ right: Gap.sm, bottom: Gap.sm })
             .maxLines(1)
         }
       }
       .width('100%')
 
       Text(this.cvtShow(item.title))
-        .fontSize(12)
+        // re-ui：Body_S（12/Regular）+ 官方行高比例，字号与行距不再手抄
+        .fontSize(Type.bodyS)
         .fontColor(Theme.text1(this.isDark))
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .lineHeight(16)
-        .margin({ top: 6 })
+        .lineHeight(Gap.lg)
+        .margin({ top: Gap.xs + 2 })
         .width('100%')
         .textAlign(TextAlign.Start)
     }
@@ -324,10 +333,17 @@ export struct BookshelfPage {
             hint: '去「发现」找一部漫画加入书架吧'
           })
             .layoutWeight(1)
+          // re-ui：空态行动点改成品牌色胶囊按钮（按压态走 stateStyles，与顶栏同一套反馈）
           Text('去发现')
-            .fontSize(14)
-            .fontColor(Theme.brand)
-            .height(48)
+            .fontSize(Type.subtitleS)
+            .fontWeight(Type.subtitleSWeight)
+            .fontColor(Theme.white)
+            .height(Dim.toolbarH)
+            .padding({ left: Gap.xl, right: Gap.xl })
+            .backgroundColor(Theme.brandOf(this.isDark))
+            .borderRadius(Rad.circle)
+            .clickEffect({ level: ClickEffectLevel.LIGHT })
+            .margin({ bottom: Gap.xl })
             .padding({ left: 16, right: 16 })
             .onClick(() => {
               // s5g 页签顺序：0 书架 / 1 发现 / 2 云收藏 / 3 更多 ⇒ 去发现 = 1
@@ -340,21 +356,25 @@ export struct BookshelfPage {
           // 新七条第 5 条（lead 补，11-12 17:05）：长按是隐藏触点，UI 上零提示 = 用户找不到删除入口。
           // 只在「有书」这一支出现（空态不需要），一行灰字不吃高度，比改成右滑/多选的成本低得多。
           Text('长按封面可移出书架')
-            .fontSize(11)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .width('100%')
             .textAlign(TextAlign.Start)
-            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 2 })
+            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.xs / 2 })
           Refresh({ refreshing: $$this.refreshing }) {
             Grid(this.gridScroller) {
-              ForEach(this.list, (item: MangaSummary) => {
+              ForEach(this.list, (item: MangaSummary, index: number) => {
                 GridItem() {
                   this.CoverCell(item, this.progressText(item.id));
                 }
-                // C6-③：网格项进场（A6 220ms + ease-out），滚动/刷新后新条目淡入上浮
-                .transition(TransitionEffect.OPACITY
-                  .combine(TransitionEffect.translate({ y: 12 }))
-                  .animation({ duration: Anim.contentIn, curve: Anim.curveEaseOut() }))
+                // C6-③：网格项进场（A6 220ms + ease-out），滚动/刷新后新条目淡入上浮。
+                // re-ui：前 12 项走 Anim.staggerIn(index)（每行 26ms 错峰，首屏像"铺开"）；
+                // 第 13 项起走 Anim.plainIn()（不带 delay）。
+                // ★ 为什么尾部必须换掉 staggerIn：TransitionEffect 没有"进场/退场分开配"的入口，
+                //   delay 对退场同样生效。书架是全站唯一有删除（长按移出）的列表，若尾部条目
+                //   也带 12×26=312ms 的 delay，删掉一本后其余封面要僵 312ms 才开始回流，
+                //   观感像"没删掉"。尾部用无 delay 档把退场压回 220ms。
+                .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
               }, (item: MangaSummary) => item.sourceId + '_' + item.id)
             }
             .columnsTemplate('1fr 1fr 1fr')
@@ -389,5 +409,8 @@ export struct BookshelfPage {
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.background(this.isDark))
+    // re-ui：页面根背景叠一层官方线性渐变做氛围光（Theme.ambientGrad，三张一级页同源）。
+    // 首档与页面底色同色 ⇒ 顶栏下沿不会切出一道横向亮度接缝；光带峰在页高 12%、52% 处归底。
+    .linearGradient({ angle: 180, colors: Theme.ambientGrad(this.isDark) })
   }
 }

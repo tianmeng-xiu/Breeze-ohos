@@ -45,6 +45,28 @@ export class MaterialTokens {
   static readonly barCornerRadius: number = 28;
   /** 背景饱和度（与 spike SPIKE-06 一致） */
   static readonly barSaturation: number = 1.6;
+
+  // ============ re-ui 新增：沉浸光感（官方 lightEffect / lightColor） ============
+  /**
+   * 光感反馈色（浅色档）。官方口径：ImmersiveOptions.lightEffect / HdsTabsFloatingStyle.lightColor
+   * 都是「用户触摸交互时材质表面呈现动态光感变化」的那层反馈光，取品牌蓝。
+   * 带 alpha：反馈光叠加在材质上，纯不透明会糊成一块亮斑。
+   */
+  static readonly lightColorLight: string = '#4D0A59F7';
+  /** 光感反馈色（深色档，走深档品牌蓝 #317AF7） */
+  static readonly lightColorDark: string = '#66317AF7';
+  /**
+   * 是否交给系统温控调节材质表现（HdsTabsFloatingStyle.thermoCtrl）。
+   * 官方建议打开：高负载时系统自动降材质精度，避免长时间阅读翻页时掉帧。
+   */
+  static readonly thermoCtrl: boolean = true;
+  /**
+   * 是否让材质自带交互形变（ImmersiveOptions.interactive）。
+   * 官方口径：打开后由材质自己画按压反馈、替代组件默认按压态。本应用交互反馈
+   * 统一走 clickEffect（各页已在用），故仍为 false —— 只在**没有** clickEffect 的
+   * 纯展示面上按需打开，避免同一处两套按压态。
+   */
+  static readonly interactiveLight: boolean = false;
 }
 
 /** 三档降级链的档位常量 */
@@ -67,6 +89,10 @@ export class MatKeys {
    * 光看 tier/floating 两个布尔根本判不出真机为什么没浮起来。有这一行，一眼看出用的是哪个组件。
    */
   static readonly barMode: string = 'matBarMode';
+  /** re-ui：是否真的构造出了带光感的原生材质对象（诊断面板读） */
+  static readonly light: string = 'matLight';
+  /** re-ui：系统全局材质档位（uiMaterial.getGlobalMaterialLevel() 的数值，-1 = 取不到） */
+  static readonly level: string = 'matLevel';
 }
 
 /** 材质能力探测与材质对象工厂 */
@@ -136,6 +162,14 @@ export class SurfaceMaterial {
       AppStorage.setOrCreate<boolean>(MatKeys.native, n);
       AppStorage.setOrCreate<boolean>(MatKeys.floating, f);
       AppStorage.setOrCreate<number>(MatKeys.apiLevel, SurfaceMaterial.cachedApi);
+      // re-ui：顺手取一次系统全局材质档位（uiMaterial.getGlobalMaterialLevel，@since 26.0.0）。
+      // 走 tier() 这条"探测一次即缓存"的链，不另开探测点（§6 探测链纪律）；取不到写 -1。
+      try {
+        const lv: number = uiMaterial.getGlobalMaterialLevel() as number;
+        AppStorage.setOrCreate<number>(MatKeys.level, lv);
+      } catch (err) {
+        AppStorage.setOrCreate<number>(MatKeys.level, -1);
+      }
     }
     return SurfaceMaterial.cachedTier;
   }
@@ -172,6 +206,85 @@ export class SurfaceMaterial {
     return SurfaceMaterial.immersive(
       uiMaterial.ImmersiveStyle.THIN,
       isDark ? MaterialTokens.materialColorDark : MaterialTokens.materialColorLight
+    );
+  }
+
+  // ============ re-ui 新增：全局材质档位与「带光感」的材质工厂 ============
+  /**
+   * 系统全局材质档位（uiMaterial.MaterialLevel：0 EXQUISITE / 1 GENTLE / 2 SMOOTH）。
+   * 只读一次并落 AppStorage（探测链纪律同 tier()：不许每帧算）。取不到返回 -1。
+   */
+  static globalLevel(): number {
+    try {
+      const lv: number = uiMaterial.getGlobalMaterialLevel() as number;
+      AppStorage.setOrCreate<number>(MatKeys.level, lv);
+      return lv;
+    } catch (err) {
+      AppStorage.setOrCreate<number>(MatKeys.level, -1);
+      return -1;
+    }
+  }
+
+  /** 光感反馈色按明暗解析 */
+  static lightColor(isDark: boolean): string {
+    return isDark ? MaterialTokens.lightColorDark : MaterialTokens.lightColorLight;
+  }
+
+  /**
+   * 带**沉浸光感**的沉浸材质对象（re-ui 主用工厂）。
+   * lightEffect 是官方 ImmersiveOptions 的可选字段：不支持的 ROM 上多传一个可选字段
+   * 不会抛错（构造仍成功、字段被忽略），故这里照旧包 try —— 失败退不带光感的那一档。
+   */
+  static immersiveLight(
+    style: uiMaterial.ImmersiveStyle,
+    isDark: boolean,
+    interactive: boolean
+  ): uiMaterial.ImmersiveMaterial {
+    const opts: uiMaterial.ImmersiveOptions = {
+      style: style,
+      materialColor: isDark ? MaterialTokens.materialColorDark : MaterialTokens.materialColorLight,
+      applyShadow: MaterialTokens.applyShadow,
+      interactive: interactive,
+      lightEffect: { color: SurfaceMaterial.lightColor(isDark) }
+    };
+    try {
+      const m: uiMaterial.ImmersiveMaterial = new uiMaterial.ImmersiveMaterial(opts);
+      AppStorage.setOrCreate<boolean>(MatKeys.light, true);
+      return m;
+    } catch (err) {
+      // 退一档：不带 lightEffect 的普通沉浸材质（旧行为）
+      AppStorage.setOrCreate<boolean>(MatKeys.light, false);
+      return SurfaceMaterial.immersive(
+        style,
+        isDark ? MaterialTokens.materialColorDark : MaterialTokens.materialColorLight
+      );
+    }
+  }
+
+  /** 顶栏玻璃材质（THIN + 光感；顶栏非点击面 ⇒ interactive 走 Token = false） */
+  static topBarMaterialLight(isDark: boolean): uiMaterial.ImmersiveMaterial {
+    return SurfaceMaterial.immersiveLight(
+      uiMaterial.ImmersiveStyle.THIN,
+      isDark,
+      MaterialTokens.interactiveLight
+    );
+  }
+
+  /** 底栏胶囊材质（REGULAR + 光感；胶囊是点击面，但按压反馈已由 clickEffect 承担） */
+  static barMaterialLight(isDark: boolean): uiMaterial.ImmersiveMaterial {
+    return SurfaceMaterial.immersiveLight(
+      uiMaterial.ImmersiveStyle.REGULAR,
+      isDark,
+      MaterialTokens.interactiveLight
+    );
+  }
+
+  /** 卡片/弹层材质（ULTRA_THIN + 光感；官方口径：内容流里的选择类组件用薄档） */
+  static cardMaterialLight(isDark: boolean): uiMaterial.ImmersiveMaterial {
+    return SurfaceMaterial.immersiveLight(
+      uiMaterial.ImmersiveStyle.ULTRA_THIN,
+      isDark,
+      true
     );
   }
 

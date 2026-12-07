@@ -27,9 +27,9 @@
  *  把 USE_SYMBOL_ICON 改成 false 即整栏退回三态 PNG，其余改造不受影响。
  */
 
-import { Theme, Dim } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
 import { SafeAreaUtil } from '../common/SafeArea';
-import { SurfaceMaterial, Tier, MatKeys } from './Material';
+import { SurfaceMaterial, Tier, MatKeys, MaterialTokens } from './Material';
 import { TabAutoHide } from './TabAutoHide';
 import { Anim } from './Anim';
 import { common } from '@kit.AbilityKit';
@@ -222,7 +222,7 @@ export struct BreezeBottomTab {
     if (this.USE_SYMBOL_ICON) {
       SymbolGlyph(TabMeta.iconRes(index, this.currentIndex === index))
         .fontSize(Dim.tabIcon)
-        .fontColor([this.currentIndex === index ? Theme.brand : Theme.tabUnselectedColor(this.isDark)])
+        .fontColor([this.currentIndex === index ? Theme.brandOf(this.isDark) : Theme.tabUnselectedColor(this.isDark)])
         // 选中瞬间弹跳：BounceSymbolEffect 默认 LAYER + DOWN（与 UX 规范 §5 推荐一致）
         .symbolEffect(new BounceSymbolEffect(), this.currentIndex === index)
     } else {
@@ -237,13 +237,29 @@ export struct BreezeBottomTab {
   @Builder
   TabItem(index: number) {
     Column() {
-      this.TabIcon(index)
+      // re-ui：选中项的图标加一层品牌淡底圆角衬底（纯装饰，不改热区与回调）。
+      // 衬底尺寸 32vp 方形 + 圆角 12，与 24vp 图标留 4vp 呼吸；未选中为全透明，
+      // 靠 backgroundColor 自身做 240ms 弹簧过渡（animation 挂在衬底节点上，
+      // 只影响这一层的填色，不会连带淡出图标与文字）。
+      // 装饰层不参与朗读（accessibilityGroup 会连带吞掉图标，只给这层单独标 false）
+      Stack() {
+        Column()
+          .width(32)
+          .height(20)
+          .accessibilityGroup(false)
+          .borderRadius(Rad.md)
+          .backgroundColor(this.currentIndex === index ? Theme.brandTint(this.isDark) : Theme.transparentFill)
+          .animation({ duration: Anim.tabSwitch, curve: Anim.curveTabSwitch() })
+        this.TabIcon(index)
+      }
+      .width(40)
+      .height(24)
 
       Text(TabMeta.titleOf(index))
-        .fontSize(Dim.tabText)
+        .fontSize(Type.captionM)
         .maxLines(1)
         .fontWeight(this.currentIndex === index ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.currentIndex === index ? Theme.brand : Theme.tabUnselectedColor(this.isDark))
+        .fontColor(this.currentIndex === index ? Theme.brandOf(this.isDark) : Theme.tabUnselectedColor(this.isDark))
         .margin({ top: Dim.tabGap })
     }
     .width('100%')
@@ -263,9 +279,15 @@ export struct BreezeBottomTab {
    * 材质参数走 hdsParamsAuto()：无 IMMERSIVE 时是 ADAPTIVE/ADAPTIVE，不是降级组件。
    */
   private hdsFloatingStyle(): HdsTabsFloatingStyle {
+    // re-ui：补两个官方字段（均 @since 6.1.0(23)，HdsTabsFloatingStyle 全字段 optional）
+    //  · lightColor —— HDS 页签的光感色（触摸交互时胶囊表面的反馈光），取品牌蓝；
+    //  · thermoCtrl —— 交给系统温控调节材质表现，长时间阅读时系统自动降精度保帧率。
+    // 材质档位仍走 hdsParamsAuto()（系统自适应）—— 官方明确推荐自适应而非写死档位。
     const style: HdsTabsFloatingStyle = {
       barBottomMargin: Dim.floatingBarBottom,
       adaptToHandedness: true,
+      lightColor: SurfaceMaterial.lightColor(this.isDark),
+      thermoCtrl: MaterialTokens.thermoCtrl,
       systemMaterialEffect: SurfaceMaterial.hdsParamsAuto(),
       gradientMask: this.hdsMaskStyle()
     };
@@ -378,7 +400,8 @@ export struct BreezeBottomTab {
         maskColor: Theme.maskColorFor(this.isDark),
         maskHeight: Dim.floatingBarH + Dim.floatingBarBottom + Dim.floatingMaskExtra,
         adaptToHandedness: false,
-        systemMaterial: SurfaceMaterial.barMaterial(this.isDark)
+        // re-ui：带 lightEffect 的沉浸材质（tier=1 才走到这里，说明运行时确实支持材质）
+        systemMaterial: SurfaceMaterial.barMaterialLight(this.isDark)
       })
       .onAppear(() => {
         this.bindAutoHide();

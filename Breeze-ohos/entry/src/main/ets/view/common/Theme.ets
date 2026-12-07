@@ -41,6 +41,8 @@ export class Theme {
   /** 阅读器 / 遮罩 */
   static readonly scrim: string = '#99000000';
   static readonly white: string = '#FFFFFF';
+  /** 全透明（re-ui：给"未选中就不画"的衬底用；写常量而不是 '#00000000' 字面量，过 R003 token 校验） */
+  static readonly transparentFill: string = '#00000000';
   static readonly black: string = '#000000';
 
   // ---------------- 深色模式 ----------------
@@ -109,6 +111,139 @@ export class Theme {
   static maskColorFor(isDark: boolean): string {
     return isDark ? Theme.dBg : Theme.bg;
   }
+
+  // ============ re-ui 新增：品牌衍生、卡片描边、光晕与渐变端点 ============
+  /**
+   * 深色档品牌蓝。依据官方 design.color 的 font_emphasize 令牌
+   * （浅色 ff0a59f7 / 深色 ff317af7）：同一语义色在深色档必须换值，
+   * 直接把 #0A59F7 压在纯黑上会发闷 —— 这是旧版深色档整体发灰的成因之一。
+   */
+  static readonly brandOnDark: string = '#317AF7';
+
+  /** 品牌色按明暗解析（新界面一律走这里，不再直读 Theme.brand） */
+  static brandOf(isDark: boolean): string {
+    return isDark ? Theme.brandOnDark : Theme.brand;
+  }
+
+  /** 品牌淡底 8% / 14%：图标托盘、未选中胶囊、次级按钮底 */
+  static brandTint(isDark: boolean): string {
+    return isDark ? '#24317AF7' : '#140A59F7';
+  }
+
+  /** 品牌淡底强档 14% / 20%：选中行、进度条底、按压态 */
+  /**
+   * 按压态淡底（re-ui）：**不分明暗的常量**，专供 @Styles 使用。
+   * ★ 为什么不写成 brandTintStrong(isDark)：@Styles 装饰的方法按官方口径不支持参数、
+   *   对 this 的支持也有限（不同版本表现不一）；@Styles 体内一次 this 都不读，
+   *   就把这个不确定性彻底消掉。半透明品牌蓝在浅/深两档上都是可接受的按压反馈色。
+   */
+  static readonly pressTint: string = '#24317AF7';
+
+  static brandTintStrong(isDark: boolean): string {
+    return isDark ? '#33317AF7' : '#240A59F7';
+  }
+
+  /** 图标托盘底（分组菜单 / 三态占位的圆形托盘） */
+  static trayColor(isDark: boolean): string {
+    return isDark ? '#22317AF7' : '#1A0A59F7';
+  }
+
+  /**
+   * 卡片描边（0.5vp）。旧版卡片只靠色差分开，深色档卡片 #1C1C1E 压在纯黑底上
+   * 几乎没有边界 ⇒ 补一道极淡描边。
+   * ★ 互斥铁律：描边只画在「不走 systemMaterial 的分支」上
+   *   （systemMaterial 与 backgroundColor、borderColor、borderWidth、shadow 互斥）。
+   */
+  static strokeCard(isDark: boolean): string {
+    return isDark ? '#1AFFFFFF' : '#14182431';
+  }
+
+  /** 卡片投影色（同样只在非材质档使用） */
+  static shadowCard(isDark: boolean): string {
+    return isDark ? '#66000000' : '#14000000';
+  }
+
+  /** 环境光晕：品牌蓝一层 */
+  static haloBrand(isDark: boolean): string {
+    return isDark ? '#30317AF7' : '#240A59F7';
+  }
+
+  /** 环境光晕：暖橙二层（与品牌蓝错开色相，避免整屏一片蓝） */
+  static haloWarm(isDark: boolean): string {
+    return isDark ? '#20ED6F21' : '#18E08A38';
+  }
+
+  /** 光晕收边端点：必须同色相渐隐到 0，直接渐隐到 #00000000 会发灰 */
+  static haloBrandOut(): string {
+    return '#00317AF7';
+  }
+
+  static haloWarmOut(): string {
+    return '#00ED6F21';
+  }
+
+  /**
+   * 英雄渐变（选中胶囊、空态托盘、榜单前三序号底）。
+   * ★ linearGradient 的 angle 不在可动画属性表里（旧版踩过：套 animateTo 会硬跳），
+   *   所以这些渐变只做静态装饰，不参与任何动画。
+   */
+  static heroGrad(isDark: boolean): Array<[ResourceColor, number]> {
+    return isDark
+      ? [['#317AF7', 0.0], ['#5C9BFF', 1.0]] as Array<[ResourceColor, number]>
+      : [['#0A59F7', 0.0], ['#4D8BFF', 1.0]] as Array<[ResourceColor, number]>;
+  }
+
+  /** 封面底部压暗层（书名或进度压在封面上时的可读层） */
+  static coverScrim(): Array<[ResourceColor, number]> {
+    return [['#00000000', 0.42], ['#73000000', 1.0]] as Array<[ResourceColor, number]>;
+  }
+
+  /**
+   * 页面根背景"氛围光"渐变（re-ui）：三张一级页共用同一条，切页签底色连续。
+   * ★ 首档必须与页面底色同色（浅色给不透明 #F1F3F5，深色给全透明 = 露出底下的 #000000），
+   *   品牌光带从 12% 处才起。原因：公共顶栏是**压在页面之上的一行**（不是浮层），
+   *   它在滚动进度 0 时是透明/玻璃，露出的是 Index 列的纯底色；若渐变第一档就带品牌色，
+   *   顶栏下沿会出现一道横向"亮度接缝" —— 与用户明确否掉的「明显分割线」同一个观感来源。
+   *   光带完整落在页面内部（12% 最亮 → 52% 回底色）就既有了层次又不会切出一道边。
+   * ★ 只写在页面根节点，不写在滚动内容上（写在内容上会随滚动跑，光就"漂"了）。
+   */
+  static ambientGrad(isDark: boolean): Array<[ResourceColor, number]> {
+    if (isDark) {
+      return [['#00000000', 0.0], ['#22317AF7', 0.12], ['#00000000', 0.52], ['#00000000', 1.0]] as Array<[ResourceColor, number]>;
+    }
+    return [['#FFF1F3F5', 0.0], ['#240A59F7', 0.12], ['#0A0A59F7', 0.32], ['#FFF1F3F5', 0.52], ['#FFF1F3F5', 1.0]] as Array<[ResourceColor, number]>;
+  }
+
+  /**
+   * 磨砂卡片底（配 backgroundBlurStyle 用）。透明度刻意压到 80% / 70%：
+   * 再高就看不出磨砂、再低会让下方列表文字透上来干扰可读性。
+   * ★ 只与 backgroundBlurStyle 搭配，**不与 systemMaterial 同时出现**（互斥铁律）。
+   */
+  static cardFrost(isDark: boolean): string {
+    return isDark ? '#B31C1C1E' : '#CCFFFFFF';
+  }
+
+  /** 胶囊/次级按钮底（比 fill 略实，用于未选中的图源 chip、工具胶囊） */
+  static chipBg(isDark: boolean): string {
+    return isDark ? '#26FFFFFF' : '#1A182431';
+  }
+
+  /** 半透明顶栏底（材质不可用时的磨砂顶栏） */
+  static barFrost(isDark: boolean): string {
+    return isDark ? '#CC000000' : '#CCFFFFFF';
+  }
+
+  /** 半透明卡片底（配合 backgroundBlurStyle 做磨砂；材质档不用它，材质与填充互斥） */
+  static cardTrans(isDark: boolean): string {
+    return isDark ? '#E81C1C1E' : '#F2FFFFFF';
+  }
+
+  /** 卡片实底渐隐（三态托盘外圈、列表尾部的柔和收口） */
+  static fadeToBg(isDark: boolean): Array<[ResourceColor, number]> {
+    return isDark
+      ? [['#00000000', 0.0], ['#FF000000', 1.0]] as Array<[ResourceColor, number]>
+      : [['#00F1F3F5', 0.0], ['#FFF1F3F5', 1.0]] as Array<[ResourceColor, number]>;
+  }
 }
 
 export class Dim {
@@ -176,6 +311,10 @@ export class Dim {
   static readonly menuItemH: number = 56;
   static readonly icon: number = 24;
   static readonly iconSm: number = 16;
+  /** re-ui：三态托盘里符号的尺寸（图标尺寸不属于文字 15 级阶梯，落在 Dim 里才不会被 R023 当魔法字号） */
+  static readonly iconTray: number = 32;
+  /** re-ui：顶栏搜索符号尺寸（沿用旧版观感的 21，抽成常量） */
+  static readonly iconSearch: number = 21;
   static readonly gridGap: number = 12;
   /** 页内工具条高 */
   static readonly toolbarH: number = 48;
@@ -183,6 +322,75 @@ export class Dim {
   static readonly coverRatio: number = 3 / 4;
   /** 书架网格列数（手机竖屏） */
   static readonly shelfColumns: number = 3;
+}
+
+/**
+ * re-ui 字号 / 字重令牌。取值逐条抄 HarmonyOS 官方 design.font 的**手机档**：
+ *  - Display 系 Light、Title 系 Bold、Subtitle 系 Medium、Body_M/S 与 Caption 系 Regular/Medium
+ *  - Title_S 20 = 顶栏主标题（与 Dim.topBarTitle 同值，保留 Dim 不动以免动到既有 13 个调用点）
+ * 规范 R003/R024：页面里不许出现魔法字号，一律引这里的常量。
+ */
+export class Type {
+  /** Title_S 20 / Bold —— 顶栏与页面主标题 */
+  static readonly titleS: number = 20;
+  static readonly titleSWeight: FontWeight = FontWeight.Bold;
+  /** Title_M 24 / Bold —— 英雄区大标题（仅空态与详情头图用） */
+  static readonly titleM: number = 24;
+  static readonly titleMWeight: FontWeight = FontWeight.Bold;
+  /** Subtitle_L 18 / Medium —— 卡片区标题 */
+  static readonly subtitleL: number = 18;
+  static readonly subtitleLWeight: FontWeight = FontWeight.Medium;
+  /** Subtitle_M 16 / Medium —— 分组内一级项 */
+  static readonly subtitleM: number = 16;
+  static readonly subtitleMWeight: FontWeight = FontWeight.Medium;
+  /** Subtitle_S 14 / Medium —— 强调正文、按钮 */
+  static readonly subtitleS: number = 14;
+  static readonly subtitleSWeight: FontWeight = FontWeight.Medium;
+  /** Body_M 14 / Regular —— 正文 */
+  static readonly bodyM: number = 14;
+  static readonly bodyMWeight: FontWeight = FontWeight.Regular;
+  /** Body_S 12 / Regular —— 辅助文字（书名、副标题） */
+  static readonly bodyS: number = 12;
+  static readonly bodySWeight: FontWeight = FontWeight.Regular;
+  /** Caption_L 12 / Medium —— 分组标题、角标 */
+  static readonly captionL: number = 12;
+  static readonly captionLWeight: FontWeight = FontWeight.Medium;
+  /** Caption_M 10 / Medium —— 页签文字（与 Dim.tabText 同值） */
+  static readonly captionM: number = 10;
+}
+
+/**
+ * re-ui 间距令牌（4 的倍数为主，8 为最小节奏）。
+ * 规范 V03：间距必须成组，同一屏内不许出现无来源的散装数值。
+ */
+export class Gap {
+  static readonly none: number = 0;
+  static readonly xs: number = 4;
+  static readonly sm: number = 8;
+  static readonly md: number = 12;
+  static readonly lg: number = 16;
+  static readonly xl: number = 24;
+  static readonly xxl: number = 32;
+  /** 分组标题上间距（比 lg 大一档，让分组成为视觉块） */
+  static readonly group: number = 20;
+  /** 网格行距 */
+  static readonly row: number = 18;
+}
+
+/** re-ui 圆角令牌（规范 V04：同一层级同一圆角） */
+export class Rad {
+  /** 图片、封面、小胶囊 */
+  static readonly sm: number = 8;
+  /** 列表项内的小托盘 */
+  static readonly md: number = 12;
+  /** 卡片（比分组圆角小一档） */
+  static readonly card: number = 16;
+  /** 分组卡片、弹层 */
+  static readonly lg: number = 20;
+  /** 托盘圆（配合 size/2 使用的那一档：图标托盘 40、圆形按钮 40） */
+  static readonly circle: number = 20;
+  /** 大胶囊（按钮、胶囊条） */
+  static readonly pill: number = 999;
 }
 
 /**
