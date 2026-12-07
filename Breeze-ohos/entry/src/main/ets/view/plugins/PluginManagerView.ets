@@ -41,7 +41,9 @@ import { deriveLocalUuid } from '../../util/PluginUuid';
 import { PluginIdentity } from '../../util/PluginIdentity';
 import { jparse, jstr, jnum, jbool, jarr } from '../../util/JsonUtil';
 import { util } from '@kit.ArkTS';
-import { Theme, Dim } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
+import { SectionTitle } from '../common/SettingsKit';
+import { Anim } from '../common/Anim';
 import { image } from '@kit.ImageKit';
 import { Logger } from '../../util/Logger';
 import { ImageCache } from '../../data/image/ImageCache';
@@ -598,7 +600,7 @@ struct PluginIcon {
     }
     .width(PLUGIN_ICON_SIZE)
     .height(PLUGIN_ICON_SIZE)
-    .borderRadius(6)
+    .borderRadius(Rad.sm)
     .clip(true)
     .backgroundColor(Theme.coverColor(this.isDark))
     .margin({ right: 10 })
@@ -1548,23 +1550,24 @@ export struct PluginManagerView {
       Row() {
         // 第 3 条：原来这行是「插件目录 filesDir/plugins（清单 N 项）」= 直接把沙箱目录打在屏上
         Text('插件清单 ' + this.rows.length + ' 项')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text2(this.isDark))
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Button(this.busy ? '处理中…' : '刷新')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .height(28)
-          .backgroundColor(Theme.brand)
+          // re-ui：按钮品牌底按明暗取档（深色档压在纯黑上不再发闷）
+          .backgroundColor(Theme.brandOf(this.isDark))
           .enabled(!this.busy)
           .onClick((): void => {
             this.refresh();
           })
         Button('商店')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .height(28)
-          .backgroundColor(Theme.brand)
+          .backgroundColor(Theme.brandOf(this.isDark))
           .enabled(!this.busy)
           .margin({ left: 6 })
           .onClick((): void => {
@@ -1573,7 +1576,7 @@ export struct PluginManagerView {
         // 第 6 条：静默档（进页自动跑）不改文案，只有用户自己点的才显示「检查中…」；
         // 灰态照旧 = 有一趟在飞就是灰的，这是互斥闸门的真实状态，不给「点了没反应」的死按钮。
         Button(this.checking && !this.autoSilent ? '检查中…' : '检查更新')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .height(28)
           .backgroundColor(Theme.fill)
           .enabled(!this.busy && !this.checking)
@@ -1587,7 +1590,7 @@ export struct PluginManagerView {
 
       if (this.lastError.length > 0) {
         Text('插件目录读取失败：' + this.lastError)
-          .fontSize(11)
+          .fontSize(Type.bodyS)
           .fontFamily('monospace')
           .fontColor(Theme.error)
           .width('100%')
@@ -1596,7 +1599,7 @@ export struct PluginManagerView {
 
       if (this.autoNote.length > 0 && this.rows.length > 0) {
         Text(this.autoNote)
-          .fontSize(11)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text3(this.isDark))
           .width('100%')
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding, bottom: 4 })
@@ -1604,7 +1607,7 @@ export struct PluginManagerView {
 
       if (this.rows.length === 0 && !this.busy) {
         Text('暂无插件文件。\n点「商店」下载插件，下载完会自动登记并装载。')
-          .fontSize(13)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text3(this.isDark))
           .textAlign(TextAlign.Center)
           .width('100%')
@@ -1612,7 +1615,8 @@ export struct PluginManagerView {
       }
 
       List() {
-        ForEach(this.rows, (row: PluginRow) => {
+        // re-ui 二轮（缺陷④）：列表项补错峰进场。index 只用于挑进场档位，key 生成函数一字未动。
+        ForEach(this.rows, (row: PluginRow, index: number) => {
           ListItem() {
             Column() {
               Row() {
@@ -1623,7 +1627,8 @@ export struct PluginManagerView {
                   // 只留居中的插件名（带版本号）。状态文案随那一行一并撤下，三态改由
                   // 灰字（missing）与 有无启用开关（非 ok 无开关）表达。
                   Text(this.rowTitle(row) + (row.version.length > 0 ? '  v' + row.version : ''))
-                    .fontSize(15)
+                    .fontSize(Type.subtitleM)
+                    .fontWeight(Type.subtitleMWeight)
                     .fontColor(row.state === 'missing' ? Theme.text3(this.isDark) : Theme.text1(this.isDark))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1645,7 +1650,7 @@ export struct PluginManagerView {
                 // 装载全自动（refresh 批量 + 开关打开即装 + 进设置页补装），行内只留 开关 / 更新 / 设置 / 删除。
                 if (row.hasUpdate) {
                   Button('更新')
-                    .fontSize(12)
+                    .fontSize(Type.bodyS)
                     .height(28)
                     .backgroundColor(Theme.warning)
                     .enabled(!this.busy)
@@ -1665,7 +1670,7 @@ export struct PluginManagerView {
                     this.openSettings(row);
                   })
                 Button('删除')
-                  .fontSize(12)
+                  .fontSize(Type.bodyS)
                   .height(28)
                   .backgroundColor(Theme.error)
                   .enabled(!this.busy)
@@ -1677,12 +1682,24 @@ export struct PluginManagerView {
               .width('100%')
               .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10, bottom: 10 })
 
+              // re-ui 二轮（缺陷②）：这一行的卡片外壳与设置族同串 ——
+              // Rad.card 圆角 + 0.5 描边 + 柔和投影。原先是通栏无圆角的实底色块，
+              // 在深色档（卡片 #1C1C1E 压纯黑）几乎看不出边界，正是用户说的"没有卡片感"。
+              // 左右各让出 Dim.pagePadding 才能显出圆角；内层 Row 仍带 16 内边距，
+              // 与 SettingPage 那批卡片（margin 16 + padding 16）的正文缩进完全一致。
+
               // 第 5 条(1)：行分隔线删除 —— 卡片底色（cardColor）与页面底色（background）已有层次，
               // 再画一条线就是用户说的「明显分割线」。间距由上下 padding 提供。
             }
             .width('100%')
             .backgroundColor(Theme.cardColor(this.isDark))
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
+            .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 6 })
           }
+          .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
         }, (row: PluginRow) => row.localFile + '|' + row.state + '|' + row.loaded + '|' + row.enabled + '|' + row.latest)
       }
       .width('100%')
@@ -1710,28 +1727,28 @@ export struct PluginManagerView {
       // 空表不占屏：冷启动赶上数据层还没注册（refreshBuiltIns 正在按 400ms 补试）时，
       // 顶着一行「内置图源 0 项」比什么都没有更像 bug。真注册不上由诊断面板 25 号行说话。
       if (this.builtIns.length > 0) {
-        Text('内置图源 ' + this.builtIns.length + ' 项')
-          .fontSize(12)
-          .fontColor(Theme.text2(this.isDark))
-          .width('100%')
-          .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
+        // re-ui 二轮（缺陷③）：分组小标题统一走共用件 SectionTitle（与「更多」页同规格：
+        // 3x12 品牌标记条 + Caption_L + letterSpacing 1）。文案里的「N 项」原样保留。
+        SectionTitle({ title: '内置图源 ' + this.builtIns.length + ' 项' })
       }
       ForEach(this.builtIns, (row: BuiltInRow) => {
         Row() {
           Column() {
             Text(row.title)
-              .fontSize(15)
+              .fontSize(Type.subtitleM)
+              .fontWeight(Type.subtitleMWeight)
               .fontColor(Theme.text1(this.isDark))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
             Text(row.note)
-              .fontSize(11)
+              .fontSize(Type.bodyS)
               .fontColor(Theme.text3(this.isDark))
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .lineHeight(18)
               .width('100%')
-              .margin({ top: 3 })
+              .margin({ top: Gap.xs })
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
@@ -1747,7 +1764,12 @@ export struct PluginManagerView {
         .width('100%')
         .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10, bottom: 10 })
         .backgroundColor(Theme.cardColor(this.isDark))
-        .margin({ top: 6 })
+        .borderRadius(Rad.card)
+        .borderWidth(0.5)
+        .borderColor(Theme.strokeCard(this.isDark))
+        .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
+        // 上间距沿用原来的 6（分组内两行贴得比卡片之间紧），只补左右让圆角显形
+        .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 6 })
       }, (row: BuiltInRow) => row.id + '|' + row.enabled)
     }
     .width('100%')
@@ -1759,24 +1781,25 @@ export struct PluginManagerView {
     Column() {
       Row() {
         Text('插件商店')
-          .fontSize(16)
+          // re-ui：弹层标题对齐设置族对话框标题的 Subtitle_L 档（与 SettingPage 两处对话框同档）
+          .fontSize(Type.subtitleL)
           .fontColor(Theme.text1(true))
         Text(' v' + this.shopItems.length + ' 项 · ' + (this.shopVia.indexOf('seed') === 0 ? '离线快照' : this.shopVia))
-          .fontSize(11)
+          .fontSize(Type.bodyS)
           .fontFamily('monospace')
           .fontColor(this.shopVia.indexOf('seed') === 0 ? Theme.warning : Theme.text2(true))
           .margin({ left: 8 })
         Blank()
         Button(this.shopLoading ? '加载中…' : '强刷')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .height(28)
-          .backgroundColor(Theme.brand)
+          .backgroundColor(Theme.brandOf(this.isDark))
           .enabled(!this.shopLoading && !this.busy)
           .onClick((): void => {
             this.openShop(true);
           })
         Button('关闭')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .height(28)
           .backgroundColor(Theme.fill)
           .margin({ left: 6 })
@@ -1790,7 +1813,7 @@ export struct PluginManagerView {
 
       if (this.shopItems.length === 0 && !this.shopLoading) {
         Text('插件商店索引为空（索引源全部不可达时才会出现），点右上角「强刷」重试。')
-          .fontSize(13)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text3(true))
           .textAlign(TextAlign.Center)
           .width('100%')
@@ -1799,7 +1822,8 @@ export struct PluginManagerView {
 
       // 卡片式列表（对标原版插件商店：标题 + 云端版本角标 + 简介 + 仓库行 + 右侧下载/已安装）
       List({ space: 10 }) {
-        ForEach(this.shopItems, (it: ShopItem) => {
+        // re-ui 二轮（缺陷④）：商店卡片同样错峰进场；key 生成函数一字未动。
+        ForEach(this.shopItems, (it: ShopItem, index: number) => {
           ListItem() {
             Column() {
               Row() {
@@ -1817,7 +1841,7 @@ export struct PluginManagerView {
                 // 行、仓库行都在用的既有做法 ⇒ 留确定性更强的那一个，别把名字挤成 0 宽。
                 Row() {
                   Text(it.name)
-                    .fontSize(15)
+                    .fontSize(Type.subtitleM)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Theme.text1(true))
                     .maxLines(1)
@@ -1825,10 +1849,11 @@ export struct PluginManagerView {
                     .flexShrink(1)
                   if (it.version.length > 0) {
                     Text('云端 ' + it.version)
-                      .fontSize(10)
-                      .fontColor(Theme.brand)
+                      // re-ui：角标走 Caption_L；品牌字色按明暗取档（深色档压在深底上要提亮）
+                      .fontSize(Type.captionL)
+                      .fontColor(Theme.brandOf(this.isDark))
                       .backgroundColor('#1A0A59F7')
-                      .borderRadius(6)
+                      .borderRadius(Rad.sm)
                       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
                       .margin({ left: 8 })
                       .flexShrink(0)
@@ -1837,9 +1862,9 @@ export struct PluginManagerView {
                 .layoutWeight(1)
                 .alignItems(VerticalAlign.Center)
                 Button(it.downloading ? '下载中…' : (this.localFileOf(it.uuid).length > 0 ? '重新下载' : '下载'))
-                  .fontSize(12)
+                  .fontSize(Type.bodyS)
                   .height(28)
-                  .backgroundColor(this.localFileOf(it.uuid).length > 0 ? Theme.fill : Theme.brand)
+                  .backgroundColor(this.localFileOf(it.uuid).length > 0 ? Theme.fill : Theme.brandOf(this.isDark))
                   .enabled(!it.downloading && !this.busy && !this.shopLoading)
                   .onClick((): void => {
                     this.installShopItem(it);
@@ -1849,7 +1874,7 @@ export struct PluginManagerView {
 
               if (it.describe.length > 0) {
                 Text(it.describe)
-                  .fontSize(12)
+                  .fontSize(Type.bodyS)
                   .fontColor(Theme.text2(true))
                   .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1859,7 +1884,7 @@ export struct PluginManagerView {
 
               Row() {
                 Text(it.repo.length > 0 ? ('仓库: ' + it.repo) : it.uuid)
-                  .fontSize(10)
+                  .fontSize(Type.captionM)
                   .fontFamily('monospace')
                   .fontColor(Theme.text3(true))
                   .maxLines(1)
@@ -1867,7 +1892,7 @@ export struct PluginManagerView {
                   .layoutWeight(1)
                 if (this.localFileOf(it.uuid).length > 0) {
                   Text('已安装')
-                    .fontSize(10)
+                    .fontSize(Type.captionM)
                     .fontColor(Theme.success)
                     .margin({ left: 8 })
                 }
@@ -1879,9 +1904,13 @@ export struct PluginManagerView {
             .alignItems(HorizontalAlign.Start)
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 12, bottom: 12 })
             .backgroundColor('#14FFFFFF')
-            .borderRadius(Dim.radius)
+            // re-ui：卡片圆角走 Rad.card。刻意不补 strokeCard/shadow ——
+            // 这张壳的底色是压在暗色遮罩上的半透明白（#14FFFFFF），
+            // strokeCard 是浅档深灰描边、shadowCard 是实底投影，套在暗遮罩上会显脏。
+            .borderRadius(Rad.card)
           }
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
+          .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
           // 索引到达后 rows 可能已变（下载完回列表）⇒ key 带 rows.length 保证角标刷新
         }, (it: ShopItem) => it.uuid + '|' + it.downloading + '|' + it.version + '|' + this.rows.length)
       }

@@ -7,7 +7,10 @@
  *
  * ===== re-ui 重做（功能零损失口径） =====
  * 旧版三态是「一行文字 + 一个按钮」，全屏留白，深色档尤其显空。本版加的是**纯装饰层**：
- *  1. 圆形托盘（radialGradient 光晕 + 系统符号），三态各一枚，视觉上有了锚点；
+ *  1. 圆形托盘（实底圆盘 + 系统符号），三态各一枚，视觉上有了锚点；
+ *     ★ re-ui 二轮：托盘外那圈 radialGradient 光晕**已撤**。真机浅色档里它是一团
+ *     可见的蓝色渐变（用户回传缺陷①"背景不明原因的蓝色区块"的第二个来源）——
+ *     全屏留白上任何大面积渐隐色块都会被读成"脏斑"，改成与「更多」页设置行同规格的实底圆盘。
  *  2. 托盘落位走 Anim.keyframe（keyframeAnimateTo，官方关键帧 API）：缩放 0.9 → 1.06 → 1，
  *     比单段 animateTo 的"直接出现"更像东西落到位；未绑 UIContext 时自动退化为直接赋值；
  *  3. 卡片磨砂只在**材质不可用**的分支上出现（materialReady() 为 false 时才给
@@ -61,6 +64,19 @@ export function stateGlyphRes(name: string): Resource {
   if (name === 'trash') {
     return $r('sys.symbol.trash');
   }
+  // re-ui 二轮（缺陷③）：通用设置页（pages/SettingPage.ets）的行图标；四个名字同样按标识符核实存在。
+  if (name === 'character') {
+    return $r('sys.symbol.character');
+  }
+  if (name === 'direction') {
+    return $r('sys.symbol.arrow_right');
+  }
+  if (name === 'ua') {
+    return $r('sys.symbol.textformat');
+  }
+  if (name === 'key') {
+    return $r('sys.symbol.key');
+  }
   if (name === 'settings') {
     return $r('sys.symbol.gearshape');
   }
@@ -110,16 +126,6 @@ export struct LoadingView {
   build() {
     Column() {
       Stack() {
-        // 光晕层：radialGradient（全仓旧版零使用），中心品牌蓝向外收到全透明
-        Column()
-          .width(116)
-          .height(116)
-          .borderRadius(Rad.pill)
-          .radialGradient({
-            center: ['50%', '50%'],
-            radius: 58,
-            colors: [[Theme.haloBrand(this.isDark), 0.0], [Theme.haloBrandOut(), 1.0]] as Array<[ResourceColor, number]>
-          })
         LoadingProgress()
           .width(40)
           .height(40)
@@ -185,15 +191,6 @@ export struct EmptyView {
   build() {
     Column() {
       Stack() {
-        Column()
-          .width(132)
-          .height(132)
-          .borderRadius(Rad.pill)
-          .radialGradient({
-            center: ['50%', '50%'],
-            radius: 66,
-            colors: [[Theme.haloBrand(this.isDark), 0.0], [Theme.haloBrandOut(), 1.0]] as Array<[ResourceColor, number]>
-          })
         // 托盘本体：材质档给 systemMaterial，无材质档给等价底色 + 描边（互斥，两支分开）
         // ★ 互斥铁律：材质激活那一支**完全不给** backgroundColor / border*（官方原文
         //   "You are advised not to use this API together with the aforementioned APIs"，
@@ -289,15 +286,6 @@ export struct ErrorView {
   build() {
     Column() {
       Stack() {
-        Column()
-          .width(128)
-          .height(128)
-          .borderRadius(Rad.pill)
-          .radialGradient({
-            center: ['50%', '50%'],
-            radius: 64,
-            colors: [[Theme.haloWarm(this.isDark), 0.0], [Theme.haloWarmOut(), 1.0]] as Array<[ResourceColor, number]>
-          })
         // ★ 同上：材质与背景色/边框互斥 ⇒ if/else 两支节点
         if (SurfaceMaterial.hasMaterial()) {
           Stack() {
@@ -318,7 +306,7 @@ export struct ErrorView {
           .width(72)
           .height(72)
           .borderRadius(Rad.pill)
-          .backgroundColor(Theme.chipBg(this.isDark))
+          .backgroundColor(Theme.trayWarm(this.isDark))
           .borderWidth(0.5)
           .borderColor(Theme.strokeCard(this.isDark))
         }

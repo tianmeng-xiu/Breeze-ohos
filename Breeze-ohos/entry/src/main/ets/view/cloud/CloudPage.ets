@@ -23,7 +23,7 @@
  *       = 用户看到的「bf99008d-0.0.7」是最后一档，不是插件设定的名字。
  */
 
-import { Theme, Dim } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
 import { Anim } from '../common/Anim';
 import { EmptyView } from '../common/StateViews';
 import { TabAutoHide } from '../common/TabAutoHide';
@@ -588,10 +588,10 @@ export struct CloudPage {
   @Builder
   SourceChip(i: number) {
     Text(this.nameOf(this.caps[i]))
-      .fontSize(13)
+      .fontSize(Type.bodyM)
       .fontColor(this.sourceIndex === i ? Theme.white : Theme.text1(this.isDark))
-      .backgroundColor(this.sourceIndex === i ? Theme.brand : Theme.fillColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .backgroundColor(this.sourceIndex === i ? Theme.brandOf(this.isDark) : Theme.fillColor(this.isDark))
+      .borderRadius(Rad.md)
       .height(32)
       .padding({ left: 14, right: 14 })
       .margin({ right: 8 })
@@ -616,9 +616,9 @@ export struct CloudPage {
           LoadingProgress()
             .width(40)
             .height(40)
-            .color(Theme.brand)
+            .color(Theme.brandOf(this.isDark))
           Text('正在检查各插件是否支持云端收藏…')
-            .fontSize(14)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text2(this.isDark))
             .margin({ top: 12 })
         }
@@ -634,11 +634,11 @@ export struct CloudPage {
           })
             .layoutWeight(1)
           Button('重新检查')
-            .fontSize(14)
-            .fontColor(Theme.brand)
+            .fontSize(Type.bodyM)
+            .fontColor(Theme.brandOf(this.isDark))
             .backgroundColor(Theme.fillColor(this.isDark))
             .height(40)
-            .borderRadius(20)
+            .borderRadius(Rad.circle)
             .padding({ left: 20, right: 20 })
             .margin({ bottom: Dim.contentBottomReserve })
             .onClick((): void => {
@@ -666,12 +666,12 @@ export struct CloudPage {
         Scroll(this.bodyScroller) {
           Column() {
             Text('把所选源站账号里的云端收藏同步进本地书架')
-              .fontSize(14)
+              .fontSize(Type.bodyM)
               .fontColor(Theme.text1(this.isDark))
               .width('100%')
               .textAlign(TextAlign.Start)
             Text('同步只做单向（站端 → 本地）；已在书架的保持原加入时间，不会打乱书架排序。')
-              .fontSize(12)
+              .fontSize(Type.bodyS)
               .fontColor(Theme.text3(this.isDark))
               .width('100%')
               .textAlign(TextAlign.Start)
@@ -679,7 +679,7 @@ export struct CloudPage {
 
             if (this.lastLine().length > 0) {
               Text(this.lastLine())
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
                 .width('100%')
                 .textAlign(TextAlign.Start)
@@ -687,11 +687,11 @@ export struct CloudPage {
             }
 
             Button(this.status === CloudPageStatus.SYNCING ? '同步中…' : '开始同步')
-              .fontSize(15)
+              .fontSize(Type.subtitleM)
               .fontColor(Theme.white)
-              .backgroundColor(this.busy() ? Theme.text3(this.isDark) : Theme.brand)
+              .backgroundColor(this.busy() ? Theme.text3(this.isDark) : Theme.brandOf(this.isDark))
               .height(44)
-              .borderRadius(22)
+              .borderRadius(Rad.circle)
               .width('100%')
               .margin({ top: 18 })
               .enabled(!this.busy())
@@ -701,7 +701,7 @@ export struct CloudPage {
 
             if (this.statusText().length > 0) {
               Text(this.statusText())
-                .fontSize(13)
+                .fontSize(Type.bodyM)
                 .fontColor(this.status === CloudPageStatus.FAILED ? Theme.warning : Theme.text2(this.isDark))
                 .width('100%')
                 .textAlign(TextAlign.Start)
@@ -711,8 +711,8 @@ export struct CloudPage {
             // 登录态失效另起一行可操作指引：原文只有 unauthorized 这类词，用户不知道下一步做什么
             if (this.failedHint.length > 0) {
               Text(this.failedHint)
-                .fontSize(13)
-                .fontColor(Theme.brand)
+                .fontSize(Type.bodyM)
+                .fontColor(Theme.brandOf(this.isDark))
                 .width('100%')
                 .textAlign(TextAlign.Start)
                 .margin({ top: 8 })
@@ -720,11 +720,11 @@ export struct CloudPage {
 
             if (this.status === CloudPageStatus.DONE) {
               Button('去书架查看')
-                .fontSize(14)
-                .fontColor(Theme.brand)
+                .fontSize(Type.bodyM)
+                .fontColor(Theme.brandOf(this.isDark))
                 .backgroundColor(Theme.fillColor(this.isDark))
                 .height(40)
-                .borderRadius(20)
+                .borderRadius(Rad.circle)
                 .margin({ top: 12 })
                 .onClick((): void => {
                   this.onRequestTab(0);
@@ -733,11 +733,11 @@ export struct CloudPage {
 
             if (this.status === CloudPageStatus.FAILED) {
               Button('重试')
-                .fontSize(14)
-                .fontColor(Theme.brand)
+                .fontSize(Type.bodyM)
+                .fontColor(Theme.brandOf(this.isDark))
                 .backgroundColor(Theme.fillColor(this.isDark))
                 .height(40)
-                .borderRadius(20)
+                .borderRadius(Rad.circle)
                 .margin({ top: 12 })
                 .onClick((): void => {
                   this.doSync();

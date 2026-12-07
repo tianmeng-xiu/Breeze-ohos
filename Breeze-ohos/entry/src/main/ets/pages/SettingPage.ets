@@ -24,7 +24,11 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { SectionTitle, RowChevron } from '../view/common/SettingsKit';
+// re-ui 二轮（缺陷③）：行图标符号名表与「更多」页/三态页共用一张（写错名字 = 10903329）。
+import { stateGlyphRes } from '../view/common/StateViews';
+import { Anim } from '../view/common/Anim';
 import { UserSettings, ReadDirection, SettingLabels, SettingCodes, ChineseConvertMode } from '../util/UserSettings';
 import { CONVERT_AUTO, resolveConvert, ConvertResolve } from '../util/SystemLocale';
 import { CookieJar } from '../data/net/CookieJar';
@@ -378,14 +382,14 @@ struct SettingPage {
       });
   }
 
+  /**
+   * 分组小标题。re-ui 二轮（缺陷③）：改成共用件 SectionTitle —— 与「更多」页
+   * （view/mine/MinePage.ets）同一规格：3x12 品牌标记条 + Caption_L + letterSpacing 1。
+   * ★ 不画分割线：上一版顶栏分隔线被用户否掉，分段一律「标记条 + 留白」。
+   */
   @Builder
   SectionCard(title: string) {
-    Text(title)
-      .fontSize(13)
-      .fontColor(Theme.text2(this.isDark))
-      .width('100%')
-      .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: 6 })
-      .textAlign(TextAlign.Start)
+    SectionTitle({ title: title })
   }
 
   /**
@@ -398,19 +402,36 @@ struct SettingPage {
    *   在本页各 Text 里生效是同一套机制），统计完成才能立刻换文案。
    */
   @Builder
-  ManageRow(title: string, subOf: () => string, danger: boolean, onTap: () => void) {
+  ManageRow(title: string, subOf: () => string, danger: boolean, glyph: string, onTap: () => void) {
     Row() {
+      // re-ui 二轮（缺陷③）：行首图标托盘 —— 与「更多」页 view/mine/MinePage.ets 的 GroupCard 逐字
+      // 同规格（28x28 + Rad.sm + brandTint 底 + 品牌色符号）。glyph 传空串则不画托盘、文字顶到左边距。
+      if (glyph.length > 0) {
+        Stack() {
+          SymbolGlyph(stateGlyphRes(glyph))
+            .fontSize(Dim.iconSm + 2)
+            .fontColor([Theme.brandOf(this.isDark)])
+            .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        }
+        .width(28)
+        .height(28)
+        .borderRadius(Rad.sm)
+        .backgroundColor(Theme.brandTint(this.isDark))
+        .margin({ right: Gap.md })
+      }
       Column() {
         Text(title)
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(danger ? Theme.error : Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         if (subOf().length > 0) {
           Text(subOf())
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
-            .margin({ top: 3 })
+            .margin({ top: Gap.xs })
+            .lineHeight(18)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
@@ -420,19 +441,26 @@ struct SettingPage {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      Text('›')
-        .fontSize(18)
-        .fontColor(Theme.text3(this.isDark))
-        .margin({ left: 8 })
+      RowChevron()
+        .margin({ left: Gap.sm })
     }
     .width('100%')
     .constraintSize({ minHeight: Dim.menuItemH })
-    .padding({ top: 10, bottom: 10 })
+    .padding({ top: Gap.md, bottom: Gap.md })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：设置行补按压态。@Styles 体内一次 this 都不读（用 Theme.pressTint），
+    // 且刻意**不给 normal** —— 给了会把节点常态背景盖掉（与 BreezeTopBar/MinePage 同一口径）。
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
+  }
+
+  /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 
   @Builder
@@ -440,14 +468,16 @@ struct SettingPage {
     Row() {
       Column() {
         Text(title)
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         Text(sub)
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text3(this.isDark))
-          .margin({ top: 3 })
+          .margin({ top: Gap.xs })
+          .lineHeight(18)
           .width('100%')
           .textAlign(TextAlign.Start)
       }
@@ -455,7 +485,8 @@ struct SettingPage {
       .alignItems(HorizontalAlign.Start)
 
       Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .selectedColor(Theme.brand)
+        // re-ui：开关底色走 brandOf —— Theme.brand 是浅档值，深色档上偏闷
+        .selectedColor(Theme.brandOf(this.isDark))
         .onChange((v: boolean): void => {
           // 开关的 onChange 会随外部刷新重复回调，只在值真的变了才落库
           if (v !== this.tapToScroll) {
@@ -483,7 +514,7 @@ struct SettingPage {
 
       Column() {
         Text('自定义 User-Agent')
-          .fontSize(16)
+          .fontSize(Type.subtitleL)
           .fontColor(Theme.text1(this.isDark))
           .margin({ bottom: 6 })
           .width('100%')
@@ -491,7 +522,7 @@ struct SettingPage {
 
         Text('仅影响 ArkTS 宿主侧请求（图源接口、插件商店与更新检查）；插件内部请求由插件自己决定。'
           + '留空 = 恢复内置默认。')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text3(this.isDark))
           .lineHeight(18)
           .width('100%')
@@ -499,10 +530,10 @@ struct SettingPage {
           .margin({ bottom: 12 })
 
         TextInput({ text: this.uaEditText(), placeholder: this.uaEffective })
-          .fontSize(14)
+          .fontSize(Type.bodyM)
           .height(44)
           .backgroundColor(Theme.fillColor(this.isDark))
-          .borderRadius(8)
+          .borderRadius(Rad.sm)
           .onChange((v: string): void => {
             const ed: UaEditor | null = this.uaEdit;
             if (ed !== null) {
@@ -512,7 +543,7 @@ struct SettingPage {
 
         Row() {
           Text('取消')
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .fontColor(Theme.text2(this.isDark))
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -521,7 +552,7 @@ struct SettingPage {
             })
           Blank()
           Text('清空')
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .fontColor(Theme.warning)
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -533,8 +564,8 @@ struct SettingPage {
               this.commitUa();
             })
           Text('确定')
-            .fontSize(15)
-            .fontColor(Theme.brand)
+            .fontSize(Type.subtitleM)
+            .fontColor(Theme.brandOf(this.isDark))
             .padding(10)
             .margin({ left: 6 })
             .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -548,7 +579,7 @@ struct SettingPage {
       .width('86%')
       .padding(20)
       .backgroundColor(Theme.cardColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .borderRadius(Rad.card)
     }
     .width('100%')
     .height('100%')
@@ -575,11 +606,11 @@ struct SettingPage {
       Column() {
         Row() {
           Text('已保存 Cookie 的站点')
-            .fontSize(16)
+            .fontSize(Type.subtitleL)
             .fontColor(Theme.text1(this.isDark))
             .layoutWeight(1)
           Text('全部清除')
-            .fontSize(14)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.error)
             .padding(6)
             .onClick(() => {
@@ -591,7 +622,7 @@ struct SettingPage {
 
         if (this.hosts.length === 0) {
           Text('暂无记录。登录或访问需要会话的站点后会自动出现在这里。')
-            .fontSize(13)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text2(this.isDark))
             .lineHeight(20)
             .width('100%')
@@ -602,13 +633,13 @@ struct SettingPage {
               ForEach(this.hosts, (h: string) => {
                 Row() {
                   Text(h)
-                    .fontSize(14)
+                    .fontSize(Type.bodyM)
                     .fontColor(Theme.text1(this.isDark))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
                   Text('清除')
-                    .fontSize(13)
+                    .fontSize(Type.bodyM)
                     .fontColor(Theme.error)
                     .padding(6)
                     .onClick(() => {
@@ -629,8 +660,8 @@ struct SettingPage {
         Row() {
           Blank()
           Text('关闭')
-            .fontSize(15)
-            .fontColor(Theme.brand)
+            .fontSize(Type.subtitleM)
+            .fontColor(Theme.brandOf(this.isDark))
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
             .onClick(() => {
@@ -643,10 +674,23 @@ struct SettingPage {
       .width('86%')
       .padding(20)
       .backgroundColor(Theme.cardColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .borderRadius(Rad.card)
     }
     .width('100%')
     .height('100%')
+  }
+
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
   }
 
   build() {
@@ -670,22 +714,28 @@ struct SettingPage {
             this.SectionCard('外观')
             Column() {
               Text('界面深浅色。选「跟随系统」时随系统深浅色变化，手选两档会盖住系统设置')
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
+                .lineHeight(18)
                 .width('100%')
-                .padding({ top: 12 })
+                .padding({ top: Gap.md })
                 .textAlign(TextAlign.Start)
               Row() {
                 ForEach(ThemeModeLabels.ALL, (label: string, idx: number) => {
                   Text(label)
-                    .fontSize(14)
+                    .fontSize(Type.bodyM)
+                    .fontWeight(this.modeAt(idx) === this.themeMode ? Type.bodyMWeight : Type.bodySWeight)
                     .fontColor(this.modeAt(idx) === this.themeMode ? Theme.white : Theme.text1(this.isDark))
                     .textAlign(TextAlign.Center)
-                    .height(36)
+                    .height(Dim.toolbarH - 8)
                     .layoutWeight(1)
-                    .backgroundColor(this.modeAt(idx) === this.themeMode ? Theme.brand : Theme.fillColor(this.isDark))
-                    .borderRadius(8)
-                    .margin({ right: idx === ThemeModeLabels.ALL.length - 1 ? 0 : 8 })
+                    .backgroundColor(this.modeAt(idx) === this.themeMode
+                      ? Theme.brandOf(this.isDark) : Theme.fillColor(this.isDark))
+                    .borderRadius(Rad.sm)
+                    .margin({ right: idx === ThemeModeLabels.ALL.length - 1 ? 0 : Gap.sm })
+                    // re-ui 二轮（缺陷④）：选中档切换走官方弹簧曲线（0.22s）——
+                    // 三档互斥选择是本页唯一的"状态跳变"，硬切最刺眼。
+                    .animation({ duration: Anim.topBarFade, curve: Anim.curveTabSwitch() })
                     .clickEffect({ level: ClickEffectLevel.LIGHT })
                     .onClick(() => {
                       this.pickMode(this.modeAt(idx));
@@ -693,11 +743,14 @@ struct SettingPage {
                 }, (label: string) => label)
               }
               .width('100%')
-              .margin({ top: 10, bottom: 12 })
+              .margin({ top: Gap.md, bottom: Gap.md })
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
             // 简繁转换（外观组第二张卡）：摘要走 convertSub() —— 用 getter 传进 ManageRow，
@@ -709,13 +762,16 @@ struct SettingPage {
                 (): string => {
                   return this.convertSub();
                 },
-                false, (): void => {
+                false, 'character', (): void => {
                   this.pickConvert();
                 })
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10 })
 
             // ---- 阅读 ----
@@ -725,13 +781,16 @@ struct SettingPage {
                 (): string => {
                   return '当前：' + this.directionLabel + '。从右到左适合日漫，翻页键位会左右互换';
                 },
-                false, (): void => {
+                false, 'direction', (): void => {
                   this.pickDirection();
                 })
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
             this.SectionCard('阅读器手势')
@@ -742,7 +801,10 @@ struct SettingPage {
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
             // ---- 网络 ----
@@ -752,7 +814,7 @@ struct SettingPage {
                 (): string => {
                   return this.uaSummary();
                 },
-                false, (): void => {
+                false, 'ua', (): void => {
                   this.openUaEditor();
                 })
               // 第 5 条(1)：卡片底色与页面底色已有层次，不再画明显分割线，行距由 padding 提供
@@ -760,13 +822,16 @@ struct SettingPage {
                 (): string => {
                   return this.hosts.length === 0 ? '暂无记录' : (this.hosts.length + ' 个站点');
                 },
-                false, (): void => {
+                false, 'key', (): void => {
                   this.cookiePanel = true;
                 })
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
             // ---- 存储 ----
@@ -778,7 +843,7 @@ struct SettingPage {
                 (): string => {
                   return this.cacheSummary();
                 },
-                false, (): void => {
+                false, 'storage', (): void => {
                   router.pushUrl({ url: 'pages/CacheManagerPage' }).catch((err: Object): void => {
                     Logger.ex('打开缓存管理页失败', err as Object);
                   });
@@ -788,21 +853,25 @@ struct SettingPage {
                 (): string => {
                   return '清掉已下载的图片文件，阅读记录与书架不受影响';
                 },
-                true, (): void => {
+                true, 'trash', (): void => {
                   this.clearCache();
                 })
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
             Text('设置保存后立即生效，无需重启')
-              .fontSize(11)
+              .fontSize(Type.captionL)
               .fontColor(Theme.text3(this.isDark))
               .width('100%')
               .textAlign(TextAlign.Center)
-              .margin({ top: 16, bottom: Dim.contentBottomReserve })
+              .letterSpacing(1)
+              .margin({ top: Gap.xl, bottom: Dim.contentBottomReserve })
           }
           .width('100%')
         }

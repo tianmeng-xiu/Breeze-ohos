@@ -6,7 +6,7 @@
  */
 import { image } from '@kit.ImageKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Theme, Dim } from './Theme';
+import { Theme, Type, Rad } from './Theme';
 import { ImageCache } from '../../data/image/ImageCache';
 import { TextConvert } from '../../util/TextConvert';
 
@@ -107,12 +107,12 @@ export struct MangaGridCard {
       }
       .width('100%')
       .aspectRatio(0.7)
-      .borderRadius(Dim.coverRadius)
+      .borderRadius(Rad.sm)
       .clip(true)
       .backgroundColor(Theme.fillColor(this.isDark))
 
       Text(this.title.length > 0 ? this.cvtShow(this.title) : '无标题')
-        .fontSize(13)
+        .fontSize(Type.bodyM)
         .fontColor(Theme.text1(this.isDark))
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -121,7 +121,7 @@ export struct MangaGridCard {
         .margin({ top: 6 })
 
       Text(this.sourceName)
-        .fontSize(11)
+        .fontSize(Type.captionL)
         .fontColor(Theme.text3(this.isDark))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })

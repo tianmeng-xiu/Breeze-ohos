@@ -36,11 +36,13 @@
 import { router } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
 import { GlassStyle } from '../view/common/GlassStyle';
 import { bundleCall } from '../util/PluginRuntime';
 import { jstr, jbool, jparse, jobj, jhas, jisEmpty } from '../util/JsonUtil';
 import { WebLoginParams, readWebLoginParams } from '../data/source/WebLogin';
+// re-ui 二轮（缺陷④）：页级转场要用 Anim.pageHero / Anim.curveEaseOut（口径同 pages/DetailPage.ets）。
+import { Anim } from '../view/common/Anim';
 
 /** 固定兜底节拍：与插件给的间隔无关（详见文件头 3）。 */
 const TICK_MS: number = 5000;
@@ -186,7 +188,7 @@ struct WebLoginPage {
     if (this.status === ST_LIMIT) {
       return Theme.warning;
     }
-    return Theme.brand;
+    return Theme.brandOf(this.isDark);
   }
 
   /** 手动摘取可用 = 已知回传目标 + 控制器已挂上 + 未终局 + 当前没在回传。 */
@@ -454,6 +456,19 @@ struct WebLoginPage {
     router.back();
   }
 
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+  }
+
   build() {
     Column() {
       BreezeTopBar({
@@ -476,7 +491,7 @@ struct WebLoginPage {
           Circle({ width: 8, height: 8 })
             .fill(this.dotColor())
           Text(this.statusText())
-            .fontSize(14)
+            .fontSize(Type.bodyM)
             .fontWeight(FontWeight.Medium)
             .fontColor(Theme.text1(this.isDark))
             .layoutWeight(1)
@@ -486,10 +501,10 @@ struct WebLoginPage {
             // 枚数胶囊：右侧状态位。fillColor 是既有填充令牌（深色 #1AFFFFFF / 浅色 #0D182431），
             // 两档都在卡片色上有足够对比，不新造色。文案只有枚数，永不含 cookie 名与值。
             Text(String(this.cookieCount) + ' 项 cookie')
-              .fontSize(12)
+              .fontSize(Type.bodyS)
               .fontColor(Theme.text2(this.isDark))
               .backgroundColor(Theme.fillColor(this.isDark))
-              .borderRadius(Dim.coverRadius)
+              .borderRadius(Rad.sm)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .flexShrink(0)
           }
@@ -501,7 +516,7 @@ struct WebLoginPage {
         // 放宽到三行：缺键名那条（「还缺 ipb_member_id、ipb_pass_hash」）压两行会截掉尾巴。
         if (this.detail.length > 0) {
           Text(this.detail)
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text2(this.isDark))
             .lineHeight(18)
             .maxLines(3)
@@ -515,7 +530,12 @@ struct WebLoginPage {
       .alignItems(HorizontalAlign.Start)
       .padding(12)
       .backgroundColor(Theme.cardColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .borderRadius(Rad.card)
+      // re-ui 二轮（缺陷③）：卡片外壳四件套 —— 与 SettingPage/CacheManagerPage/AboutPage 同一串。
+      // ★ 材质与 backgroundColor、borderColor、borderWidth、shadow 互斥 ⇒ 这里刻意不走 systemMaterial。
+      .borderWidth(0.5)
+      .borderColor(Theme.strokeCard(this.isDark))
+      .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
       .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
 
       if (this.webSrc.length > 0) {
@@ -565,7 +585,7 @@ struct WebLoginPage {
         .width('100%')
         .layoutWeight(1)
         .clip(true)
-        .borderRadius(Dim.radius)
+        .borderRadius(Rad.card)
         .backgroundColor(Theme.cardColor(this.isDark))
         .borderWidth(GlassStyle.strokeWidth())
         .borderColor(GlassStyle.stroke(this.isDark))
@@ -575,7 +595,7 @@ struct WebLoginPage {
         // 措辞只说「本次没拿到」不说「插件没有给出」：参数丢失是宿主侧的事，别把锅甩给插件（s16 第 3 条）
         Column() {
           Text('本次没拿到登录地址，无法开启网页登录。可以返回设置页重试一次，或改用设置页的手动填写项。')
-            .fontSize(14)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text2(this.isDark))
             .lineHeight(21)
             .textAlign(TextAlign.Center)
@@ -586,7 +606,7 @@ struct WebLoginPage {
         .alignItems(HorizontalAlign.Center)
         .padding({ left: Dim.pagePadding + 8, right: Dim.pagePadding + 8 })
         .backgroundColor(Theme.fillColor(this.isDark))
-        .borderRadius(Dim.radius)
+        .borderRadius(Rad.md)
         .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10 })
       }
 
@@ -594,10 +614,10 @@ struct WebLoginPage {
       Column({ space: 8 }) {
         Button(this.probing ? '正在回传…' : '手动摘取并回传')
           .type(ButtonType.Normal)
-          .fontSize(16)
+          .fontSize(Type.subtitleM)
           .fontColor(Theme.white)
-          .backgroundColor(this.probing ? Theme.brandPressed : Theme.brand)
-          .borderRadius(Dim.radius)
+          .backgroundColor(this.probing ? Theme.brandPressed : Theme.brandOf(this.isDark))
+          .borderRadius(Rad.md)
           .width('100%')
           .height(48)
           .enabled(this.canPick())
@@ -611,14 +631,14 @@ struct WebLoginPage {
         // s17 第 4 条观感修正：原先是无底无框的通栏居中文本，折两行后左右参差像没排完；
         // 现在装进填充底卡片 + 左对齐 + lineHeight，折行有固定的左边缘。
         Text('页面打不开或验证不通过？返回后用设置页的手动填写项同样可以登录。')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text2(this.isDark))
           .lineHeight(18)
           .textAlign(TextAlign.Start)
           .width('100%')
           .padding(10)
           .backgroundColor(Theme.fillColor(this.isDark))
-          .borderRadius(Dim.coverRadius)
+          .borderRadius(Rad.sm)
       }
       .width('100%')
       .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10, bottom: 12 + this.bottomSafe })

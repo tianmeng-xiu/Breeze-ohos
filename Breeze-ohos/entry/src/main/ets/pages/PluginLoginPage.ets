@@ -43,7 +43,9 @@ import { promptAction, router } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { common } from '@kit.AbilityKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+// re-ui 二轮（缺陷③）：分组小标题与行尾箭头改用共用件，与「更多」页/通用设置页同一规格。
+import { SectionTitle, RowChevron } from '../view/common/SettingsKit';
 import { LoadingView, ErrorView } from '../view/common/StateViews';
 import {
   PluginLogin,
@@ -57,6 +59,8 @@ import {
 import { PluginSettings } from '../data/source/PluginSettings';
 import { Logger } from '../util/Logger';
 import { BusinessError } from '@kit.BasicServicesKit';
+// re-ui 二轮（缺陷④）：页级转场要用 Anim.pageHero / Anim.curveEaseOut（口径同 pages/DetailPage.ets）。
+import { Anim } from '../view/common/Anim';
 
 /** 轨迹点上限（上游 >500 去掉第二个点）。 */
 const TRACK_MAX: number = 500;
@@ -916,12 +920,10 @@ struct PluginLoginPage {
 
   @Builder
   SectionCard(title: string) {
-    Text(title)
-      .fontSize(13)
-      .fontColor(Theme.text2(this.isDark))
-      .width('100%')
-      .padding({ left: Dim.pagePadding, top: 16, bottom: 6 })
-      .textAlign(TextAlign.Start)
+    // re-ui 二轮（缺陷③）：换成共用件 —— 与「更多」页（view/mine/MinePage.ets）、
+    // 通用设置页（pages/SettingPage.ets）逐字同规格：3x12 品牌标记条 + Caption_L + letterSpacing 1。
+    // ★ 不画分割线：上一版顶栏分隔线被用户否掉，分段一律「标记条 + 留白」。
+    SectionTitle({ title: title })
   }
 
   @Builder
@@ -930,28 +932,31 @@ struct PluginLoginPage {
     if (this.fieldOf(key).isSlider()) {
       Column() {
         Text(this.fieldOf(key).label + (this.fieldOf(key).required ? ' *' : ''))
-          .fontSize(13)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text2(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         Row() {
           Text(this.valOf(key).length > 0 ? '已通过，点击可重新验证' : '拖动滑块完成人机验证')
-            .fontSize(14)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text1(this.isDark))
             .layoutWeight(1)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.valOf(key).length > 0 ? '已验证' : '去验证 ›')
-            .fontSize(13)
-            .fontColor(this.valOf(key).length > 0 ? Theme.success : Theme.brand)
+          Text(this.valOf(key).length > 0 ? '已验证' : '去验证')
+            .fontSize(Type.bodyM)
+            .fontColor(this.valOf(key).length > 0 ? Theme.success : Theme.brandOf(this.isDark))
             .margin({ left: 8 })
+          // re-ui 二轮（缺陷③）：行尾不再用全角箭头字符（基线随字重漂），与设置页同一个符号图标。
+          RowChevron()
+            .margin({ left: 2 })
         }
         .width('100%')
         .constraintSize({ minHeight: 44 })
         .margin({ top: 6 })
         .padding({ left: 12, right: 12 })
         .backgroundColor(Theme.fillColor(this.isDark))
-        .borderRadius(8)
+        .borderRadius(Rad.sm)
         .clickEffect({ level: ClickEffectLevel.LIGHT })
         .onClick(() => {
           this.openSlider(this.fieldOf(key));
@@ -965,7 +970,7 @@ struct PluginLoginPage {
     if (this.fieldOf(key).showsInput()) {
       Column() {
         Text(this.fieldOf(key).label + (this.fieldOf(key).required ? ' *' : ''))
-          .fontSize(13)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text2(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
@@ -977,7 +982,7 @@ struct PluginLoginPage {
               Image(this.captchaOf(key))
                 .width(104)
                 .height(38)
-                .borderRadius(6)
+                .borderRadius(Rad.sm)
                 .objectFit(ImageFit.Contain)
                 .onClick(() => {
                   this.fetchCaptcha(this.fieldOf(key));
@@ -985,19 +990,19 @@ struct PluginLoginPage {
             } else {
               Text(this.captchaBusyKey === key ? '加载中…'
                 : (this.captchaFailed(key) ? '点击重试' : '获取验证码'))
-                .fontSize(13)
+                .fontSize(Type.bodyM)
                 .fontColor(Theme.text2(this.isDark))
                 .width(104)
                 .height(38)
                 .textAlign(TextAlign.Center)
                 .backgroundColor(Theme.fillColor(this.isDark))
-                .borderRadius(6)
+                .borderRadius(Rad.sm)
                 .onClick(() => {
                   this.fetchCaptcha(this.fieldOf(key));
                 })
             }
             Text(this.fieldOf(key).captchaRefreshText.length > 0 ? this.fieldOf(key).captchaRefreshText : '看不清？换一张')
-              .fontSize(12)
+              .fontSize(Type.bodyS)
               .fontColor(Theme.text3(this.isDark))
               .margin({ left: 10 })
           }
@@ -1007,22 +1012,22 @@ struct PluginLoginPage {
 
         if (this.fieldOf(key).isMultiline()) {
           TextArea({ text: this.valOf(key), placeholder: this.fieldOf(key).label })
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .height(88)
             .margin({ top: 6 })
             .backgroundColor(Theme.fillColor(this.isDark))
-            .borderRadius(8)
+            .borderRadius(Rad.sm)
             .onChange((v: string): void => {
               this.putVal(key, v);
             })
         } else {
           TextInput({ text: this.valOf(key), placeholder: this.fieldOf(key).label })
             .type(this.fieldOf(key).isPassword() ? InputType.Password : InputType.Normal)
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .height(44)
             .margin({ top: 6 })
             .backgroundColor(Theme.fillColor(this.isDark))
-            .borderRadius(8)
+            .borderRadius(Rad.sm)
             .onChange((v: string): void => {
               this.putVal(key, v);
             })
@@ -1048,13 +1053,13 @@ struct PluginLoginPage {
 
     Column() {
       Text('安全验证')
-        .fontSize(16)
+        .fontSize(Type.subtitleM)
         .fontColor(Theme.text1(this.isDark))
         .width('100%')
         .textAlign(TextAlign.Start)
       if (this.sliderErr.length > 0) {
         Text(this.sliderErr)
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.error)
           .margin({ top: 6 })
           .width('100%')
@@ -1101,16 +1106,16 @@ struct PluginLoginPage {
           .width('100%')
           .height(40)
           .backgroundColor(Theme.fillColor(this.isDark))
-          .borderRadius(20)
+          .borderRadius(Rad.circle)
         Text(this.sliderKnob > 0 ? this.round1(this.sliderKnob / this.sliderScale()).toFixed(0) : '')
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text3(this.isDark))
           .margin({ left: 14, top: 10 })
         Row()
           .width(40)
           .height(40)
-          .backgroundColor(Theme.brand)
-          .borderRadius(20)
+          .backgroundColor(Theme.brandOf(this.isDark))
+          .borderRadius(Rad.circle)
           .position({ x: this.sliderKnob, y: 0 })
           .gesture(
             PanGesture({ direction: PanDirection.Horizontal, distance: 1 })
@@ -1133,7 +1138,7 @@ struct PluginLoginPage {
 
       Row() {
         Text('换一张')
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
           .fontColor(Theme.text2(this.isDark))
           .padding(10)
           .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -1142,7 +1147,7 @@ struct PluginLoginPage {
           })
         Blank()
         Text('取消')
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
           .fontColor(Theme.text2(this.isDark))
           .padding(10)
           .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -1156,11 +1161,24 @@ struct PluginLoginPage {
         .width('92%')
         .padding(20)
         .backgroundColor(Theme.cardColor(this.isDark))
-        .borderRadius(Dim.radius)
+        .borderRadius(Rad.card)
     }
     .width('100%')
     .height('100%')
     .alignContent(Alignment.Center)
+  }
+
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
   }
 
   build() {
@@ -1199,12 +1217,17 @@ struct PluginLoginPage {
               }
               .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
               .backgroundColor(Theme.cardColor(this.isDark))
-              .borderRadius(Dim.radius)
+              .borderRadius(Rad.card)
+              // re-ui 二轮（缺陷③）：卡片外壳四件套 —— 与 SettingPage/CacheManagerPage/AboutPage 同一串。
+              // ★ 材质与 backgroundColor、borderColor、borderWidth、shadow 互斥 ⇒ 这里刻意不走 systemMaterial。
+              .borderWidth(0.5)
+              .borderColor(Theme.strokeCard(this.isDark))
+              .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
               .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
               // 会话保持的实话（PluginLogin.sessionNote 同源）
               Text(PluginLogin.sessionNote())
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
                 .width('100%')
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 12 })
@@ -1212,10 +1235,10 @@ struct PluginLoginPage {
 
               Button(this.busy === BUSY_SUBMIT ? '登录中…' : this.sch().submitLabel)
                 .type(ButtonType.Normal)
-                .fontSize(16)
+                .fontSize(Type.subtitleM)
                 .fontColor(Theme.white)
-                .backgroundColor(this.busy === BUSY_SUBMIT ? Theme.brandPressed : Theme.brand)
-                .borderRadius(Dim.radius)
+                .backgroundColor(this.busy === BUSY_SUBMIT ? Theme.brandPressed : Theme.brandOf(this.isDark))
+                .borderRadius(Rad.md)
                 .width('100%')
                 .height(48)
                 .enabled(this.busy.length === 0)

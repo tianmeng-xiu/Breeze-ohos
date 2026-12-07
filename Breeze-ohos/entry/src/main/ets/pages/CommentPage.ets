@@ -17,7 +17,7 @@
  */
 import { promptAction, router } from '@kit.ArkUI';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
 import { Anim } from '../view/common/Anim';
 import { LoadingView, EmptyView, ErrorView } from '../view/common/StateViews';
 import { CommentParams } from '../view/detail/CommentParams';
@@ -143,17 +143,17 @@ struct CommentRowView {
         .width(this.isReply ? 24 : 32)
         .height(this.isReply ? 24 : 32)
         .borderRadius(this.isReply ? 12 : 16)
-        .backgroundColor(Theme.brand)
+        .backgroundColor(Theme.brandOf(this.isDark))
 
         Column() {
           Text(this.item.author.length > 0 ? this.cvtShow(this.item.author) : '匿名')
-            .fontSize(13)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text2(this.isDark))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.item.createdAt.length > 0) {
             Text(this.item.createdAt)
-              .fontSize(11)
+              .fontSize(Type.captionL)
               .fontColor(Theme.text3(this.isDark))
               .margin({ top: 2 })
           }
@@ -164,10 +164,10 @@ struct CommentRowView {
 
         if (this.isTop) {
           Text('置顶')
-            .fontSize(10)
+            .fontSize(Type.captionM)
             .fontColor(Theme.warning)
             .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(6)
+            .borderRadius(Rad.sm)
             .borderWidth(0.5)
             .borderColor(Theme.warning)
         }
@@ -176,7 +176,7 @@ struct CommentRowView {
       .alignItems(VerticalAlign.Center)
 
       Text(this.cvtShow(this.item.content))
-        .fontSize(14)
+        .fontSize(Type.bodyM)
         .fontColor(Theme.text1(this.isDark))
         .lineHeight(21)
         .width('100%')
@@ -192,22 +192,22 @@ struct CommentRowView {
         Row() {
           if (this.item.replyCount > 0) {
             Text(this.hasReplies ? '收起回复' : ('查看 ' + this.item.replyCount + ' 条回复'))
-              .fontSize(12)
-              .fontColor(Theme.brand)
+              .fontSize(Type.bodyS)
+              .fontColor(Theme.brandOf(this.isDark))
               .onClick(() => {
                 this.onToggle();
               })
             if (this.busy) {
               Text('加载中…')
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
                 .margin({ left: 8 })
             }
           }
           Blank()
           Text('回复')
-            .fontSize(12)
-            .fontColor(this.canReply && this.item.id.length > 0 ? Theme.brand : Theme.text3(this.isDark))
+            .fontSize(Type.bodyS)
+            .fontColor(this.canReply && this.item.id.length > 0 ? Theme.brandOf(this.isDark) : Theme.text3(this.isDark))
             .padding({ left: 10, right: 2, top: 2, bottom: 2 })
             .onClick(() => {
               if (this.posting) {
@@ -239,7 +239,7 @@ struct CommentRowView {
           }, (r: CommentItem, idx: number) => 'r' + idx + '_' + r.id)
           if (this.replyList.length === 0) {
             Text('暂无回复')
-              .fontSize(12)
+              .fontSize(Type.bodyS)
               .fontColor(Theme.text3(this.isDark))
           }
         }
@@ -632,14 +632,14 @@ struct CommentPage {
   ComposeBar() {
     Row() {
       Text(this.canCommentComic ? '说点什么…' : this.composeGateText())
-        .fontSize(14)
+        .fontSize(Type.bodyM)
         .fontColor(Theme.text3(this.isDark))
         .layoutWeight(1)
         .height(40)
         .padding({ left: 14 })
         .textAlign(TextAlign.Start)
         .backgroundColor(Theme.fillColor(this.isDark))
-        .borderRadius(20)
+        .borderRadius(Rad.circle)
         .onClick(() => {
           if (!this.canCommentComic) {
             promptAction.showToast({ message: '该图源未开放评论', duration: 2200 });
@@ -648,8 +648,8 @@ struct CommentPage {
           this.openCompose();
         })
       Text(this.posting ? '提交中…' : '发表评论')
-        .fontSize(14)
-        .fontColor(this.canCommentComic && !this.posting ? Theme.brand : Theme.text3(this.isDark))
+        .fontSize(Type.bodyM)
+        .fontColor(this.canCommentComic && !this.posting ? Theme.brandOf(this.isDark) : Theme.text3(this.isDark))
         .padding({ left: 12, right: 2, top: 10, bottom: 10 })
         .onClick(() => {
           if (!this.canCommentComic) {
@@ -690,24 +690,24 @@ struct CommentPage {
 
       Column() {
         Text(this.composeTitle())
-          .fontSize(16)
+          .fontSize(Type.subtitleM)
           .fontColor(Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
           .margin({ bottom: 12 })
 
         TextArea({ text: this.draftText(), placeholder: this.composeHint() })
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
           .height(88)
           .backgroundColor(Theme.fillColor(this.isDark))
-          .borderRadius(8)
+          .borderRadius(Rad.sm)
           .onChange((v: string): void => {
             this.draft = v;
           })
 
         Row() {
           Text('取消')
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .fontColor(Theme.text2(this.isDark))
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -719,8 +719,8 @@ struct CommentPage {
             })
           Blank()
           Text(this.submitLabel())
-            .fontSize(15)
-            .fontColor(this.posting ? Theme.text3(this.isDark) : Theme.brand)
+            .fontSize(Type.subtitleM)
+            .fontColor(this.posting ? Theme.text3(this.isDark) : Theme.brandOf(this.isDark))
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
             .onClick(() => {
@@ -733,10 +733,28 @@ struct CommentPage {
       .width('86%')
       .padding(20)
       .backgroundColor(Theme.cardColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .borderRadius(Rad.card)
+      // re-ui 二轮（缺陷③）：卡片外壳四件套 —— 与 SettingPage/CacheManagerPage/AboutPage 同一串。
+      // ★ 材质与 backgroundColor、borderColor、borderWidth、shadow 互斥 ⇒ 这里刻意不走 systemMaterial。
+      .borderWidth(0.5)
+      .borderColor(Theme.strokeCard(this.isDark))
+      .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
     }
     .width('100%')
     .height('100%')
+  }
+
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
   }
 
   build() {
@@ -780,7 +798,7 @@ struct CommentPage {
                 Column() {
                   Text(this.canCommentComic ? '以下评论来自该作品在该图源的公开评论'
                     : '以下评论来自该作品在该图源的公开评论（该图源未开放评论）')
-                    .fontSize(11)
+                    .fontSize(Type.captionL)
                     .fontColor(Theme.text3(this.isDark))
                     .width('100%')
                 }
@@ -812,6 +830,10 @@ struct CommentPage {
                   .width('100%')
                   .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
                 }
+                // re-ui 二轮（缺陷④）：置顶评论错峰进场；只给前 Anim.staggerCap 条 delay ——
+                // TransitionEffect 没有进/退场分开的入口，delay 对退场同样生效，
+                // 且分页追加时后面的条目 idx 已超上限，自然落回无 delay 的 plainIn。
+                .transition(idx < Anim.staggerCap ? Anim.staggerIn(idx) : Anim.plainIn())
               }, (c: CommentItem, idx: number) => this.keyOf('top', idx, c))
 
               ForEach(this.items, (c: CommentItem, idx: number) => {
@@ -838,24 +860,28 @@ struct CommentPage {
                   .width('100%')
                   .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
                 }
+                // re-ui 二轮（缺陷④）：评论列表错峰进场；只给前 Anim.staggerCap 条 delay ——
+                // TransitionEffect 没有进/退场分开的入口，delay 对退场同样生效，
+                // 且分页追加时后面的条目 idx 已超上限，自然落回无 delay 的 plainIn。
+                .transition(idx < Anim.staggerCap ? Anim.staggerIn(idx) : Anim.plainIn())
               }, (c: CommentItem, idx: number) => this.keyOf('c', idx, c))
 
               ListItem() {
                 Column() {
                   if (this.loadingMore) {
                     Text('加载中…')
-                      .fontSize(12)
+                      .fontSize(Type.bodyS)
                       .fontColor(Theme.text3(this.isDark))
                   } else if (this.hasMore) {
                     Text('加载更多')
-                      .fontSize(13)
-                      .fontColor(Theme.brand)
+                      .fontSize(Type.bodyM)
+                      .fontColor(Theme.brandOf(this.isDark))
                       .onClick(() => {
                         this.loadMore();
                       })
                   } else {
                     Text('没有更多了')
-                      .fontSize(12)
+                      .fontSize(Type.bodyS)
                       .fontColor(Theme.text3(this.isDark))
                   }
                 }

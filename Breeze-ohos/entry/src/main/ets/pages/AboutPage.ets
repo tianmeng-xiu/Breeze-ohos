@@ -22,9 +22,12 @@ import { promptAction, router } from '@kit.ArkUI';
 import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { SectionTitle, RowChevron } from '../view/common/SettingsKit';
 import { Logger } from '../util/Logger';
 import { UpdateChecker, UpdateOutcome } from '../util/UpdateChecker';
+// re-ui 二轮（缺陷④）：页级转场要用 Anim.pageHero / Anim.curveEaseOut（口径同 pages/DetailPage.ets）。
+import { Anim } from '../view/common/Anim';
 
 /** 仓库地址（与 README、NOTICE 头部一致；点击后用系统浏览器打开）。 */
 const REPO_URL: string = 'https://github.com/tianmeng-xiu/Breeze-ohos';
@@ -261,27 +264,22 @@ struct AboutPage {
     promptAction.showToast({ message: msg });
   }
 
-  /** 分组标题（与 pages/SettingPage.ets 的 SectionCard 同规格）。 */
+  /** 分组标题。re-ui 二轮（缺陷③）：统一走共用件 SectionTitle（与「更多」页同规格）。 */
   @Builder
   SectionCard(title: string) {
-    Text(title)
-      .fontSize(13)
-      .fontColor(Theme.text2(this.isDark))
-      .width('100%')
-      .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: 6 })
-      .textAlign(TextAlign.Start)
+    SectionTitle({ title: title })
   }
 
   /** 说明段：13 号正文 + 20 行高；段间距只靠 padding（本模块不画分割线）。 */
   @Builder
   Para(text: string) {
     Text(text)
-      .fontSize(13)
+      .fontSize(Type.bodyM)
       .fontColor(Theme.text2(this.isDark))
       .lineHeight(20)
       .width('100%')
       .textAlign(TextAlign.Start)
-      .padding({ top: 12, bottom: 12 })
+      .padding({ top: Gap.md, bottom: Gap.md })
   }
 
   /**
@@ -294,31 +292,38 @@ struct AboutPage {
   InfoRow(label: string, subOf: () => string, chevron: boolean, onTap: () => void) {
     Row() {
       Text(label)
-        .fontSize(15)
+        .fontSize(Type.subtitleM)
+        .fontWeight(Type.subtitleMWeight)
         .fontColor(Theme.text1(this.isDark))
-        .margin({ right: 12 })
+        .margin({ right: Gap.md })
       Text(subOf())
-        .fontSize(13)
+        .fontSize(Type.bodyS)
         .fontColor(Theme.text2(this.isDark))
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
         .textAlign(TextAlign.End)
       if (chevron) {
-        Text('›')
-          .fontSize(18)
-          .fontColor(Theme.text3(this.isDark))
-          .margin({ left: 8 })
+        RowChevron()
+          .margin({ left: Gap.sm })
       }
     }
     .width('100%')
     .constraintSize({ minHeight: Dim.menuItemH })
-    .padding({ top: 10, bottom: 10 })
+    .padding({ top: Gap.md, bottom: Gap.md })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：按压态；@Styles 体内不读 this、不给 normal
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
+  }
+
+  /** 行按压态：只淡一层品牌底 */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 
   /** 许可台账一行：名称 + 许可（品牌色）+ 说明。 */
@@ -327,20 +332,20 @@ struct AboutPage {
     Column() {
       Row() {
         Text(it.name)
-          .fontSize(14)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text1(this.isDark))
           .layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(it.lic)
-          .fontSize(12)
-          .fontColor(Theme.brand)
+          .fontSize(Type.bodyS)
+          .fontColor(Theme.brandOf(this.isDark))
           .margin({ left: 8 })
       }
       .width('100%')
 
       Text(it.note)
-        .fontSize(12)
+        .fontSize(Type.bodyS)
         .fontColor(Theme.text3(this.isDark))
         .lineHeight(18)
         .width('100%')
@@ -362,26 +367,26 @@ struct AboutPage {
     Column() {
       Column() {
         Text('发现新版本')
-          .fontSize(13)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text3(this.isDark))
         Row() {
           Text(UpdateChecker.selfTag())
-            .fontSize(16)
+            .fontSize(Type.subtitleL)
             .fontColor(Theme.text2(this.isDark))
           Text('→')
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .fontColor(Theme.text3(this.isDark))
             .margin({ left: 10, right: 10 })
           Text(this.updResult.latestTag)
-            .fontSize(19)
+            .fontSize(Type.subtitleL)
             .fontWeight(FontWeight.Bold)
-            .fontColor(Theme.brand)
+            .fontColor(Theme.brandOf(this.isDark))
         }
         .margin({ top: 6 })
         .alignItems(VerticalAlign.Center)
 
         Text(this.updMetaLine())
-          .fontSize(11)
+          .fontSize(Type.captionL)
           .fontColor(Theme.text3(this.isDark))
           .margin({ top: 6 })
 
@@ -390,14 +395,14 @@ struct AboutPage {
           Column() {
             if (this.updResult.changelog.length === 0) {
               Text('这个版本没有写更新说明，请到发布页查看。')
-                .fontSize(13)
+                .fontSize(Type.bodyM)
                 .fontColor(Theme.text3(this.isDark))
                 .width('100%')
                 .margin({ top: 10 })
             } else {
               if (!this.updResult.changelogExact) {
                 Text('（以下从发布说明正文截取）')
-                  .fontSize(11)
+                  .fontSize(Type.captionL)
                   .fontColor(Theme.warning)
                   .width('100%')
                   .margin({ top: 10 })
@@ -405,11 +410,11 @@ struct AboutPage {
               ForEach(this.updResult.changelog, (line: string, idx: number) => {
                 Row() {
                   Text('·')
-                    .fontSize(13)
-                    .fontColor(Theme.brand)
+                    .fontSize(Type.bodyM)
+                    .fontColor(Theme.brandOf(this.isDark))
                     .margin({ right: 8 })
                   Text(line)
-                    .fontSize(13)
+                    .fontSize(Type.bodyM)
                     .fontColor(Theme.text1(this.isDark))
                     .lineHeight(20)
                     .layoutWeight(1)
@@ -427,25 +432,25 @@ struct AboutPage {
         .align(Alignment.Top)
 
         Button(this.updActionText())
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
           .height(44)
           .width('100%')
-          .backgroundColor(Theme.brand)
+          .backgroundColor(Theme.brandOf(this.isDark))
           .margin({ top: 14 })
           .onClick((): void => {
             this.openRelease();
           })
         Row() {
           Text('复制发布页地址')
-            .fontSize(13)
-            .fontColor(Theme.brand)
+            .fontSize(Type.bodyM)
+            .fontColor(Theme.brandOf(this.isDark))
             .clickEffect({ level: ClickEffectLevel.LIGHT })
             .onClick((): void => {
               this.copyReleaseUrl();
             })
           Blank()
           Text('关闭')
-            .fontSize(13)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text2(this.isDark))
             .clickEffect({ level: ClickEffectLevel.LIGHT })
             .onClick((): void => {
@@ -467,6 +472,19 @@ struct AboutPage {
     .justifyContent(FlexAlign.Start)
     .alignItems(HorizontalAlign.Center)
     .backgroundColor(Theme.scrim)
+  }
+
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
   }
 
   build() {
@@ -506,20 +524,20 @@ struct AboutPage {
 
               Column() {
                 Text('Breeze')
-                  .fontSize(20)
+                  .fontSize(Type.titleS)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(Theme.text1(this.isDark))
                   .width('100%')
                   .textAlign(TextAlign.Start)
                 Text('HarmonyOS NEXT 漫画阅读器 · 个人移植项目')
-                  .fontSize(12)
+                  .fontSize(Type.bodyS)
                   .fontColor(Theme.text2(this.isDark))
                   .lineHeight(18)
                   .width('100%')
                   .textAlign(TextAlign.Start)
                   .margin({ top: 4 })
                 Text(this.versionLine())
-                  .fontSize(12)
+                  .fontSize(Type.bodyS)
                   .fontColor(Theme.text3(this.isDark))
                   .width('100%')
                   .textAlign(TextAlign.Start)
@@ -539,7 +557,10 @@ struct AboutPage {
           }
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           .backgroundColor(Theme.cardColor(this.isDark))
-          .borderRadius(Dim.radius)
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
           // ---- 应用：可点的行 ----
@@ -569,7 +590,10 @@ struct AboutPage {
           }
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           .backgroundColor(Theme.cardColor(this.isDark))
-          .borderRadius(Dim.radius)
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
           // ---- 项目性质（README 声明与免责 §1、§4） ----
@@ -588,7 +612,10 @@ struct AboutPage {
           }
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           .backgroundColor(Theme.cardColor(this.isDark))
-          .borderRadius(Dim.radius)
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
           // ---- 与上游的关系（README §3 + NOTICE §1、§2、§3） ----
@@ -605,7 +632,10 @@ struct AboutPage {
           }
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           .backgroundColor(Theme.cardColor(this.isDark))
-          .borderRadius(Dim.radius)
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
           // ---- 责任限制（README §2 + NOTICE §6.3） ----
@@ -623,7 +653,10 @@ struct AboutPage {
           }
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           .backgroundColor(Theme.cardColor(this.isDark))
-          .borderRadius(Dim.radius)
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
           // ---- 许可（README「许可」节 + NOTICE 开头与 §4） ----
@@ -643,11 +676,14 @@ struct AboutPage {
           }
           .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           .backgroundColor(Theme.cardColor(this.isDark))
-          .borderRadius(Dim.radius)
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
           .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
           Text('使用本应用前，请先读完仓库 README 的「声明与免责」一节')
-            .fontSize(11)
+            .fontSize(Type.captionL)
             .fontColor(Theme.text3(this.isDark))
             .width('100%')
             .textAlign(TextAlign.Center)

@@ -23,8 +23,10 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
 import { Anim } from '../view/common/Anim';
+// re-ui 二轮（缺陷③）：分组小标题改用共用件，与「更多」页/通用设置页同一规格。
+import { SectionTitle } from '../view/common/SettingsKit';
 import { LoadingView, ErrorView } from '../view/common/StateViews';
 import { Logger } from '../util/Logger';
 import { DetailParams } from '../view/detail/DetailParams';
@@ -112,7 +114,7 @@ struct DetailCover {
       } else {
         Column() {
           Text('无封面')
-            .fontSize(11)
+            .fontSize(Type.captionL)
             .fontColor(Theme.text3(this.isDark))
         }
         .width('100%')
@@ -124,7 +126,7 @@ struct DetailCover {
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.coverColor(this.isDark))
-    .borderRadius(Dim.coverRadius)
+    .borderRadius(Rad.sm)
     .clip(true)
     // s30 第 7 条：转场挂在**容器根**上而不是 Image(this.pm) 上 —— 详情封面是异步解码的 PixelMap，
     // 挂 Image 上时若那一帧还没解出来，飞过去的就是那格「无封面」占位（真机观感 = 灰块飞一下）。
@@ -167,14 +169,14 @@ struct ActionBtn {
   build() {
     Column() {
       Text(this.label)
-        .fontSize(14)
+        .fontSize(Type.bodyM)
         .fontWeight(FontWeight.Medium)
         .fontColor(!this.usable ? Theme.text3(this.isDark)
           : (this.primary ? Theme.white : Theme.text1(this.isDark)))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(this.sub)
-        .fontSize(11)
+        .fontSize(Type.bodyS)
         .fontColor(!this.usable ? Theme.text3(this.isDark)
           : (this.primary ? Theme.white : Theme.text2(this.isDark)))
         .maxLines(1)
@@ -184,8 +186,8 @@ struct ActionBtn {
     .layoutWeight(1)
     .height(52)
     .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.primary ? Theme.brand : Theme.fillColor(this.isDark))
-    .borderRadius(Dim.radius)
+    .backgroundColor(this.primary ? Theme.brandOf(this.isDark) : Theme.fillColor(this.isDark))
+    .borderRadius(Rad.md)
     .opacity(this.usable ? 1 : 0.55)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
     .onClick(() => {
@@ -663,12 +665,10 @@ struct DetailPage {
 
   @Builder
   SectionCard(title: string) {
-    Text(title)
-      .fontSize(16)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(Theme.text1(this.isDark))
-      .width('100%')
-      .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 18, bottom: 8 })
+    // re-ui 二轮（缺陷③）：换成共用件 —— 与「更多」页（view/mine/MinePage.ets）、
+    // 通用设置页（pages/SettingPage.ets）逐字同规格：3x12 品牌标记条 + Caption_L + letterSpacing 1。
+    // ★ 不画分割线：上一版顶栏分隔线被用户否掉，分段一律「标记条 + 留白」。
+    SectionTitle({ title: title })
   }
 
   /**
@@ -688,18 +688,28 @@ struct DetailPage {
   SearchChip(textOf: () => string, singleLine: boolean, topGap: number, bottomGap: number,
              onTap: () => void) {
     Text(textOf())
-      .fontSize(11)
+      .fontSize(Type.captionL)
       .fontColor(Theme.text2(this.isDark))
       .maxLines(singleLine ? 1 : 99)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
       .backgroundColor(Theme.fillColor(this.isDark))
-      .borderRadius(10)
+      .borderRadius(Rad.md)
       .margin({ top: topGap, right: 6, bottom: bottomGap })
       .clickEffect({ level: ClickEffectLevel.LIGHT })
       .onClick(() => {
         onTap();
       })
+  }
+
+  /**
+   * re-ui 二轮（缺陷④）：章节行按压态。@Styles 体内一次 this 都不读（底色走 Theme.pressTint
+   * 常量），且刻意**不给 normal** —— 给了会把节点常态背景盖掉（与 BreezeTopBar/MinePage/
+   * SettingPage 同一口径）。
+   */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 
   /**
@@ -774,7 +784,7 @@ struct DetailPage {
 
               Column() {
                 Text(this.cvtShow(this.title))
-                  .fontSize(18)
+                  .fontSize(Type.subtitleL)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.text1(this.isDark))
                   .maxLines(2)
@@ -797,7 +807,7 @@ struct DetailPage {
                     // 点不动就绝不长得像能点（第 3 条硬要求）：本源 id 缺失时退回纯文本档 ——
                     // 与 chip 只差底色、圆角与点击，字号和单行省略保持一致，不留死指示。
                     Text(this.cvtShow(this.authorName()))
-                      .fontSize(11)
+                      .fontSize(Type.captionL)
                       .fontColor(Theme.text2(this.isDark))
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -807,7 +817,7 @@ struct DetailPage {
 
                 if (this.statText().length > 0) {
                   Text(this.statText())
-                    .fontSize(12)
+                    .fontSize(Type.bodyS)
                     .fontColor(Theme.text3(this.isDark))
                     .margin({ top: 8 })
                     .width('100%')
@@ -834,7 +844,7 @@ struct DetailPage {
                         })
                       } else {
                         Text(this.cvtShow(t))
-                          .fontSize(11)
+                          .fontSize(Type.captionL)
                           .fontColor(Theme.text2(this.isDark))
                           .maxLines(99)
                           .margin({ right: 6, bottom: 4 })
@@ -913,15 +923,15 @@ struct DetailPage {
               this.SectionCard('简介')
               Column() {
                 Text(this.cvtShow(this.manga.description))
-                  .fontSize(14)
+                  .fontSize(Type.bodyM)
                   .fontColor(Theme.text2(this.isDark))
                   .lineHeight(22)
                   .maxLines(this.descExpanded ? 1000 : 4)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
                 Text(this.descExpanded ? '收起' : '展开全部')
-                  .fontSize(13)
-                  .fontColor(Theme.brand)
+                  .fontSize(Type.bodyM)
+                  .fontColor(Theme.brandOf(this.isDark))
                   .margin({ top: 8 })
                   .onClick(() => {
                     Anim.to((): void => {
@@ -933,7 +943,12 @@ struct DetailPage {
               .padding(Dim.pagePadding)
               .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
               .backgroundColor(Theme.cardColor(this.isDark))
-              .borderRadius(Dim.radius)
+              .borderRadius(Rad.card)
+              // re-ui 二轮（缺陷③）：卡片外壳四件套 —— 与 SettingPage/CacheManagerPage 同一串。
+              // ★ 材质与 backgroundColor、borderColor、borderWidth、shadow 互斥 ⇒ 本块不走 systemMaterial。
+              .borderWidth(0.5)
+              .borderColor(Theme.strokeCard(this.isDark))
+              .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
               .alignItems(HorizontalAlign.Start)
             }
 
@@ -941,13 +956,13 @@ struct DetailPage {
             if (this.hasChapters()) {
               Row() {
                 Text('章节' + (this.chapters.length > 0 ? ('（' + this.chapters.length + '）') : ''))
-                  .fontSize(16)
+                  .fontSize(Type.subtitleM)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.text1(this.isDark))
                   .layoutWeight(1)
                 Text(this.chapterDesc ? '正序' : '倒序')
-                  .fontSize(13)
-                  .fontColor(Theme.brand)
+                  .fontSize(Type.bodyM)
+                  .fontColor(Theme.brandOf(this.isDark))
                   .onClick(() => {
                     Anim.to((): void => {
                       this.chapterDesc = !this.chapterDesc;
@@ -962,37 +977,43 @@ struct DetailPage {
               Column() {
                 // ★ 数据源是 @State chapterView，不是 this.chapterSlice() 方法调用；
                 //   且 ForEach 的 itemBuilder **只能有一个根组件** ⇒ Row + Divider 必须包进 Column。
-                ForEach(this.chapterView, (c: ChapterInfo) => {
+                ForEach(this.chapterView, (c: ChapterInfo, index: number) => {
                   Column() {
                     Row() {
                       Text(this.cvtShow(c.title))
-                        .fontSize(14)
+                        .fontSize(Type.bodyM)
                         .fontColor(Theme.text1(this.isDark))
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .layoutWeight(1)
                       if (this.progress !== null && this.progress.chapterId === c.id) {
                         Text('读至 ' + (this.progress.page + 1) + ' 页')
-                          .fontSize(11)
-                          .fontColor(Theme.brand)
+                          .fontSize(Type.captionM)
+                          .fontColor(Theme.brandOf(this.isDark))
                           .margin({ left: 8 })
                       }
                     }
                     .width('100%')
-                    .height(44)
+                    .constraintSize({ minHeight: 44 })
                     .padding({ left: 4, right: 4 })
                     .onClick(() => {
                       this.openReader(c);
                     })
+                    .clickEffect({ level: ClickEffectLevel.LIGHT })
+                    .stateStyles({ pressed: this.rowPressed })
                     // 第 5 条(1)：章节行间分隔线删除（List 已有行距与卡片层次）
                   }
                   .width('100%')
+                  // re-ui 二轮（缺陷④）：章节错峰进场；只有前 Anim.staggerCap 条带 delay ——
+                  // TransitionEffect 没有进/退场分开的入口，delay 对退场同样生效，
+                  // 尾部条目带 delay 会让「展开全部」收回时僵一下才回流（书架那次踩过）。
+                  .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
                 }, (c: ChapterInfo) => c.id)
 
                 if (this.chapters.length > CHAPTER_PREVIEW) {
                   Text(this.chapterExpanded ? '收起' : ('展开全部 ' + this.chapters.length + ' 章'))
-                    .fontSize(13)
-                    .fontColor(Theme.brand)
+                    .fontSize(Type.bodyM)
+                    .fontColor(Theme.brandOf(this.isDark))
                     .width('100%')
                     .textAlign(TextAlign.Center)
                     .padding({ top: 12, bottom: 4 })
@@ -1008,7 +1029,11 @@ struct DetailPage {
               .padding(Dim.pagePadding)
               .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
               .backgroundColor(Theme.cardColor(this.isDark))
-              .borderRadius(Dim.radius)
+              .borderRadius(Rad.card)
+              // re-ui 二轮（缺陷③）：卡片外壳四件套（同简介卡；材质与描边投影互斥 ⇒ 不走 systemMaterial）。
+              .borderWidth(0.5)
+              .borderColor(Theme.strokeCard(this.isDark))
+              .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
             }
 
             // ---- 相关推荐（插件 recommend，没有就整段不显示）----
@@ -1016,7 +1041,7 @@ struct DetailPage {
               this.SectionCard('相关推荐')
               Scroll() {
                 Row() {
-                  ForEach(this.extras.recommend, (r: MangaSummary) => {
+                  ForEach(this.extras.recommend, (r: MangaSummary, index: number) => {
                     Column() {
                       Column() {
                         DetailCover({ url: r.coverUrl })
@@ -1025,7 +1050,7 @@ struct DetailPage {
                       .height(128)
 
                       Text(this.cvtShow(r.title))
-                        .fontSize(12)
+                        .fontSize(Type.bodyS)
                         .fontColor(Theme.text1(this.isDark))
                         .maxLines(2)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1035,6 +1060,8 @@ struct DetailPage {
                     .width(96)
                     .margin({ right: 12 })
                     .alignItems(HorizontalAlign.Start)
+                    // re-ui 二轮（缺陷④）：横向推荐位同样错峰进场（同样只给前 staggerCap 条 delay）。
+                    .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
                     .onClick(() => {
                       this.jumpTo(r);
                     })
@@ -1048,7 +1075,7 @@ struct DetailPage {
             }
 
             Text('数据来源：' + this.sourceName())
-              .fontSize(11)
+              .fontSize(Type.captionM)
               .fontColor(Theme.text3(this.isDark))
               .width('100%')
               .textAlign(TextAlign.Center)

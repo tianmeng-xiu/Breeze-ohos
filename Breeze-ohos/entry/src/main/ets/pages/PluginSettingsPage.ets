@@ -25,7 +25,8 @@
 import { PromptAction, promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { SectionTitle } from '../view/common/SettingsKit';
 import { LoadingView, ErrorView } from '../view/common/StateViews';
 import {
   PluginSettings,
@@ -63,6 +64,8 @@ import { Logger } from '../util/Logger';
 // 这里按「先 errLog 留全文、再 errBriefForScreen 洗上屏」的三行式接线；只改 page 侧，
 // 不动 data/source/PluginSettings.ets 的返回值（那个文件不在本批写域，改了会波及别的调用方）。
 import { errBriefForScreen, errLog, errTextOf } from '../util/ErrText';
+// re-ui 二轮（缺陷④）：页级转场要用 Anim.pageHero / Anim.curveEaseOut（口径同 pages/DetailPage.ets）。
+import { Anim } from '../view/common/Anim';
 
 /**
  * 「跑完这条 action 就跳登录页」的判定名（struct 内不能用 static，故模块级）。
@@ -248,17 +251,19 @@ struct PluginVersionRow {
     Row() {
       Column() {
         Text('版本')
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         if (this.subText.length > 0) {
           Text(this.subText)
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 3 })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
             .width('100%')
             .textAlign(TextAlign.Start)
         }
@@ -300,7 +305,8 @@ struct PluginUserInfoRow {
       Row() {
         Column() {
           Text(this.lineText)
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
+            .fontWeight(Type.subtitleMWeight)
             .fontColor(Theme.text1(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -320,7 +326,7 @@ struct PluginUserInfoRow {
         // 与上面主行同宽同边距，靠高度与颜色区分，不画分隔线（口径同第 5 条(1) 已定的删线口径）。
         Row() {
           Text(this.logoutBusy ? '正在退出…' : '退出登录')
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .fontColor(this.logoutBusy ? Theme.text3(this.isDark) : Theme.error)
             .width('100%')
             .textAlign(TextAlign.Center)
@@ -328,6 +334,10 @@ struct PluginUserInfoRow {
         .width('100%')
         .constraintSize({ minHeight: 44 })
         .clickEffect({ level: ClickEffectLevel.LIGHT })
+        // re-ui 二轮（缺陷④）：这一行是本组件唯一可点的行，补按压态。
+        // @Styles 体内一次 this 都不读（Theme.pressTint 是常量），且刻意不给 normal ——
+        // 给了会把节点常态背景整块盖掉。主行（上面那个 Row）不可点，故不给按压态。
+        .stateStyles({ pressed: this.rowPressed })
         .onClick((): void => {
           if (!this.logoutBusy) {
             this.onLogout();
@@ -336,6 +346,12 @@ struct PluginUserInfoRow {
       }
     }
     .width('100%')
+  }
+
+  /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 }
 
@@ -379,17 +395,19 @@ struct PluginQualityRow {
     Row() {
       Column() {
         Text(IMAGE_QUALITY_LABEL)
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         if (this.subText.length > 0) {
           Text(this.subText)
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 3 })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
             .width('100%')
             .textAlign(TextAlign.Start)
         }
@@ -406,9 +424,17 @@ struct PluginQualityRow {
     .padding({ top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：可点行补按压态（只给 pressed，理由同 PluginUserInfoRow）
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       this.onTap();
     })
+  }
+
+  /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 }
 
@@ -444,16 +470,18 @@ struct PluginLoginRow {
     Row() {
       Column() {
         Text(this.title)
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         Text(this.verified ? ('已保存 ' + String(this.savedCount) + ' 项登录凭据') : this.baseSub)
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(this.verified ? Theme.text2(this.isDark) : Theme.text3(this.isDark))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .margin({ top: 3 })
+          .lineHeight(18)
+          .margin({ top: Gap.xs })
           .width('100%')
           .textAlign(TextAlign.Start)
       }
@@ -467,12 +495,13 @@ struct PluginLoginRow {
           Circle({ width: 6, height: 6 })
             .fill(Theme.success)
           Text('已登录')
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text2(this.isDark))
         }
         .padding({ left: 8, right: 8, top: 4, bottom: 4 })
         .backgroundColor(Theme.fillColor(this.isDark))
-        .borderRadius(Dim.coverRadius)
+        // re-ui：这枚状态小托盘的圆角走 Rad.sm（Dim.coverRadius 是封面圆角，语义不该借用）
+        .borderRadius(Rad.sm)
         .alignItems(VerticalAlign.Center)
         .flexShrink(0)
         .margin({ right: 6 })
@@ -488,9 +517,17 @@ struct PluginLoginRow {
     .padding({ top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：可点行补按压态（只给 pressed，理由同 PluginUserInfoRow）
+    .stateStyles({ pressed: this.rowPressed })
     .onClick((): void => {
       this.onOpen();
     })
+  }
+
+  /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 }
 
@@ -1951,14 +1988,17 @@ struct PluginSettingsPage {
 
   // ---------------- UI ----------------
 
+  /**
+   * 分组小标题。re-ui 二轮（缺陷③）：改成共用件 SectionTitle —— 与「更多」页
+   * （view/mine/MinePage.ets）以及 SettingPage / CacheManagerPage / AboutPage 同一规格
+   * （3x12 品牌标记条 + Caption_L + letterSpacing 1）。
+   * ★ 这里的 if (title.length > 0) 闸门必须留着：sec.title 允许为空（插件自报分组可以没标题），
+   *   空标题连标记条都不该出现。@Builder 形参签名一字未改，五个调用点全部不动。
+   */
   @Builder
   SectionCard(title: string) {
     if (title.length > 0) {
-      Text(title)
-        .fontSize(13)
-        .fontColor(Theme.text2(this.isDark))
-        .width('100%')
-        .padding({ left: Dim.pagePadding, top: 16, bottom: 6 })
+      SectionTitle({ title: title })
     }
   }
 
@@ -1968,7 +2008,8 @@ struct PluginSettingsPage {
       Row() {
         Column() {
           Text(field.label)
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
+            .fontWeight(Type.subtitleMWeight)
             .fontColor(Theme.text1(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1976,11 +2017,12 @@ struct PluginSettingsPage {
             .textAlign(TextAlign.Start)
 
           Text(this.fieldSub(field))
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 3 })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
             .width('100%')
             .textAlign(TextAlign.Start)
         }
@@ -2014,6 +2056,9 @@ struct PluginSettingsPage {
     }
     .width('100%')
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：整行补按压态。挂在外层 Column（= 可点的这一层）而不是内层 Row，
+    // 否则淡底只盖住中间一条、左右 16 的内边距区域不跟着变色。只给 pressed、不给 normal。
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       const k: string = field.kind;
       if (k === 'switch') {
@@ -2036,17 +2081,19 @@ struct PluginSettingsPage {
     Row() {
       Column() {
         Text(title)
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(danger ? Theme.error : Theme.text1(this.isDark))
           .width('100%')
           .textAlign(TextAlign.Start)
         if (sub.length > 0) {
           Text(sub)
-            .fontSize(12)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 3 })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
             .width('100%')
             .textAlign(TextAlign.Start)
         }
@@ -2063,9 +2110,17 @@ struct PluginSettingsPage {
     .padding({ top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：可点行补按压态（只给 pressed，理由见 rowPressed 注释）
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
+  }
+
+  /** 行按压态：只淡一层品牌底，不改高度（免得与 clickEffect 的缩放打架） */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 
   /**
@@ -2109,7 +2164,7 @@ struct PluginSettingsPage {
 
       Column() {
         Text(this.editLabel())
-          .fontSize(16)
+          .fontSize(Type.subtitleL)
           .fontColor(Theme.text1(this.isDark))
           .margin({ bottom: 12 })
           .width('100%')
@@ -2117,10 +2172,10 @@ struct PluginSettingsPage {
 
         TextInput({ text: this.editText(), placeholder: '请输入' })
           .type(this.editIsPassword() ? InputType.Password : InputType.Normal)
-          .fontSize(15)
+          .fontSize(Type.subtitleM)
           .height(44)
           .backgroundColor(Theme.fillColor(this.isDark))
-          .borderRadius(8)
+          .borderRadius(Rad.sm)
           .onChange((v: string): void => {
             const t = this.edit;
             if (t !== null) {
@@ -2130,7 +2185,7 @@ struct PluginSettingsPage {
 
         Row() {
           Text('取消')
-            .fontSize(15)
+            .fontSize(Type.subtitleM)
             .fontColor(Theme.text2(this.isDark))
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -2139,8 +2194,9 @@ struct PluginSettingsPage {
             })
           Blank()
           Text('确定')
-            .fontSize(15)
-            .fontColor(Theme.brand)
+            .fontSize(Type.subtitleM)
+            // re-ui：主操作文字色按明暗取档（深色档 #0A59F7 压在深底上发闷）
+            .fontColor(Theme.brandOf(this.isDark))
             .padding(10)
             .clickEffect({ level: ClickEffectLevel.LIGHT })
             .onClick(() => {
@@ -2172,10 +2228,23 @@ struct PluginSettingsPage {
       .width('86%')
       .padding(20)
       .backgroundColor(Theme.cardColor(this.isDark))
-      .borderRadius(Dim.radius)
+      .borderRadius(Rad.card)
     }
     .width('100%')
     .height('100%')
+  }
+
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
   }
 
   build() {
@@ -2229,7 +2298,10 @@ struct PluginSettingsPage {
                 }
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
                 .backgroundColor(Theme.cardColor(this.isDark))
-                .borderRadius(Dim.radius)
+                .borderRadius(Rad.card)
+                .borderWidth(0.5)
+                .borderColor(Theme.strokeCard(this.isDark))
+                .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
                 .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
               } else if (this.topCardMode().length > 0) {
                 // 上游 content.dart:237-311：canShowUserInfo 为真就出卡片，
@@ -2250,7 +2322,7 @@ struct PluginSettingsPage {
                     })
                   } else {
                     Text('暂无用户信息')
-                      .fontSize(14)
+                      .fontSize(Type.bodyM)
                       .fontColor(Theme.text3(this.isDark))
                       .width('100%')
                       .textAlign(TextAlign.Start)
@@ -2259,7 +2331,10 @@ struct PluginSettingsPage {
                 }
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
                 .backgroundColor(Theme.cardColor(this.isDark))
-                .borderRadius(Dim.radius)
+                .borderRadius(Rad.card)
+                .borderWidth(0.5)
+                .borderColor(Theme.strokeCard(this.isDark))
+                .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
                 .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
               }
 
@@ -2275,13 +2350,16 @@ struct PluginSettingsPage {
                   }
                   .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
                   .backgroundColor(Theme.cardColor(this.isDark))
-                  .borderRadius(Dim.radius)
+                  .borderRadius(Rad.card)
+                  .borderWidth(0.5)
+                  .borderColor(Theme.strokeCard(this.isDark))
+                  .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
                   .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
                 }, (sec: SettingSection) => sec.id + '_' + sec.fields.length)
               } else if (!this.bundle.canLogin) {
                 Column() {
                   Text('该插件未提供设置项')
-                    .fontSize(14)
+                    .fontSize(Type.bodyM)
                     .fontColor(Theme.text2(this.isDark))
                     .margin({ top: 8 })
                 }
@@ -2305,7 +2383,10 @@ struct PluginSettingsPage {
                 }
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
                 .backgroundColor(Theme.cardColor(this.isDark))
-                .borderRadius(Dim.radius)
+                .borderRadius(Rad.card)
+                .borderWidth(0.5)
+                .borderColor(Theme.strokeCard(this.isDark))
+                .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
                 .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
               }
 
@@ -2343,7 +2424,10 @@ struct PluginSettingsPage {
               }
               .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
               .backgroundColor(Theme.cardColor(this.isDark))
-              .borderRadius(Dim.radius)
+              .borderRadius(Rad.card)
+              .borderWidth(0.5)
+              .borderColor(Theme.strokeCard(this.isDark))
+              .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
               .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
 
               // s14 第 3 条（2026-11-13 用户裁定：面向他人使用，UI 少给实现细节）：这里原本把
@@ -2380,17 +2464,17 @@ struct PluginSettingsPage {
 
         Column() {
           Text('确认删除该插件？')
-            .fontSize(17)
+            .fontSize(Type.subtitleL)
             .fontColor(Theme.text1(this.isDark))
             .margin({ bottom: 10 })
           Text('此操作将删除插件文件及其配置数据，且不可恢复。')
-            .fontSize(13)
+            .fontSize(Type.bodyM)
             .fontColor(Theme.text2(this.isDark))
             .textAlign(TextAlign.Center)
             .lineHeight(20)
           Row() {
             Text('取消')
-              .fontSize(15)
+              .fontSize(Type.subtitleM)
               .fontColor(Theme.text2(this.isDark))
               .padding(10)
               .onClick(() => {
@@ -2398,7 +2482,7 @@ struct PluginSettingsPage {
               })
             Blank()
             Text('删除')
-              .fontSize(15)
+              .fontSize(Type.subtitleM)
               .fontColor(Theme.error)
               .padding(10)
               .onClick(() => {
@@ -2411,7 +2495,9 @@ struct PluginSettingsPage {
         .width('80%')
         .padding(22)
         .backgroundColor(Theme.cardColor(this.isDark))
-        .borderRadius(Dim.radius)
+        // re-ui：对话框只把圆角升到 Rad.card。刻意不补描边/投影 —— 它已经压在
+        // rgba(0,0,0,0.45) 遮罩上，再叠投影就成"卡片浮两层"，与 SettingPage 两处对话框同口径。
+        .borderRadius(Rad.card)
       }
     }
     .width('100%')

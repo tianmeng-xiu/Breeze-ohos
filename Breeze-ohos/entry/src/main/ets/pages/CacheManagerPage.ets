@@ -25,11 +25,14 @@ import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { SectionTitle, RowChevron } from '../view/common/SettingsKit';
 import { Logger } from '../util/Logger';
 import { UserSettings, CacheLimitOptions } from '../util/UserSettings';
 import { ImageCache, DiskUsage, CacheUsageText, TrimResult } from '../data/image/ImageCache';
 import { CacheAudit, CacheAuditResult, CacheDirRow } from '../data/image/CacheAudit';
+// re-ui 二轮（缺陷④）：页级转场要用 Anim.pageHero / Anim.curveEaseOut（口径同 pages/DetailPage.ets）。
+import { Anim } from '../view/common/Anim';
 
 /** 清点的四相（比 CacheUsageText 多一档「正在数分目录」，两阶段各有各的等待文案） */
 const PHASE_IMG: string = 'img';
@@ -339,6 +342,19 @@ struct CacheManagerPage {
     }
   }
 
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+  }
+
   build() {
     Stack() {
       Column() {
@@ -378,7 +394,10 @@ struct CacheManagerPage {
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
 
             // ---- 上限与清理
@@ -400,34 +419,40 @@ struct CacheManagerPage {
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
-            .borderRadius(Dim.radius)
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
 
             if (this.lastAction.length > 0) {
               this.SectionCard('最近一次动作')
               Column() {
                 Text(this.lastAction)
-                  .fontSize(13)
+                  .fontSize(Type.bodyM)
                   .fontColor(Theme.text2(this.isDark))
                   .width('100%')
                   .padding({ top: 12, bottom: 12 })
               }
               .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
               .backgroundColor(Theme.cardColor(this.isDark))
-              .borderRadius(Dim.radius)
+              .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
               .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
             }
 
             if (this.auditNote.length > 0) {
               Text(this.auditNote)
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
                 .width('100%')
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10 })
             }
             if (this.imgNote.length > 0) {
               Text('图片目录：' + this.imgNote)
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
                 .width('100%')
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 6 })
@@ -436,7 +461,7 @@ struct CacheManagerPage {
             Text('图片缓存在系统缓存目录里，系统空间紧张时自己也会清。上限只作用于图片缓存：上面「插件文件」那一行'
               + '删掉等于卸载插件，请去插件管理页处理。「最近看过」在这套系统上读不出来（分区按 noatime 挂载），'
               + '所以淘汰顺序按文件的最后写入时间排。')
-              .fontSize(12)
+              .fontSize(Type.bodyS)
               .fontColor(Theme.text3(this.isDark))
               .lineHeight(19)
               .width('100%')
@@ -457,13 +482,13 @@ struct CacheManagerPage {
     .height('100%')
   }
 
+  /**
+   * 分组小标题。re-ui 二轮（缺陷③）：统一走共用件 SectionTitle（与「更多」页同规格）。
+   * ★ 这里原先是 text3 档（比设置页还淡一档）—— 四份抄本的字号/色档各漂各的，正是缺陷③本体。
+   */
   @Builder
   SectionCard(title: string) {
-    Text(title)
-      .fontSize(13)
-      .fontColor(Theme.text3(this.isDark))
-      .width('100%')
-      .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 18, bottom: 2 })
+    SectionTitle({ title: title })
   }
 
   /** 摘要一律传**取值函数**（subOf）：@Builder 形参按值传递，直接传字符串会永远停在首帧值 */
@@ -472,35 +497,43 @@ struct CacheManagerPage {
     Row() {
       Column() {
         Text(label)
-          .fontSize(16)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(danger ? Theme.error : Theme.text1(this.isDark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (subOf().length > 0) {
           Text(subOf())
-            .fontSize(13)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 3 })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
         }
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
-      Text('›')
-        .fontSize(18)
-        .fontColor(Theme.text3(this.isDark))
-        .margin({ left: 8 })
+      RowChevron()
+        .margin({ left: Gap.sm })
     }
     .width('100%')
     .constraintSize({ minHeight: Dim.menuItemH })
-    .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 10, bottom: 10 })
+    .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.md, bottom: Gap.md })
     .alignItems(VerticalAlign.Center)
-    .clickEffect({ level: ClickEffectLevel.MIDDLE })
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：补按压态；@Styles 体内不读 this、不给 normal（同 SettingPage 口径）
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       onTap();
     })
+  }
+
+  /** 行按压态：只淡一层品牌底 */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 
   /** 开关行：整行点击不接管（避免与 Toggle 撞车，同 PluginSettingsPage:1944 的口径） */
@@ -509,22 +542,24 @@ struct CacheManagerPage {
     Row() {
       Column() {
         Text(label)
-          .fontSize(16)
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
           .fontColor(Theme.text1(this.isDark))
         if (sub.length > 0) {
           Text(sub)
-            .fontSize(13)
+            .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 3 })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
         }
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
       Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .selectedColor(Theme.brand)
+        .selectedColor(Theme.brandOf(this.isDark))
         .onChange((on: boolean) => {
           if (on !== isOn) {
             onToggle();

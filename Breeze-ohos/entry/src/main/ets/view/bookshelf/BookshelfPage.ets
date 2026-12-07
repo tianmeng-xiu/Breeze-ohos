@@ -409,8 +409,11 @@ export struct BookshelfPage {
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.background(this.isDark))
-    // re-ui：页面根背景叠一层官方线性渐变做氛围光（Theme.ambientGrad，三张一级页同源）。
-    // 首档与页面底色同色 ⇒ 顶栏下沿不会切出一道横向亮度接缝；光带峰在页高 12%、52% 处归底。
-    .linearGradient({ angle: 180, colors: Theme.ambientGrad(this.isDark) })
+    // re-ui 二轮（真机回传缺陷①）：**这里不再叠氛围渐变**。
+    // 上一轮给根节点叠了一条 linearGradient 品牌光带，本意是让大面积底色别太平，
+    // 但真机两档都拍出来了：浅色档在页高 12%-30% 出现一条横贯全宽的蓝色带
+    //（中轴取色 #AFC7F7，与两侧 #F2F3F5 差 dB-R≈72），深色档同位置是 #071021 的蓝雾。
+    // 全屏性装饰一旦偏色就是"不明原因的蓝色区块"，用户明确判为缺陷 ⇒ 整条撤掉，
+    // 只留不透明实底；层次改由卡片描边 + 投影 + 分组标记条承担（更多页那套观感）。
   }
 }

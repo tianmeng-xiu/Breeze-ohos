@@ -279,14 +279,16 @@ export struct BreezeBottomTab {
    * 材质参数走 hdsParamsAuto()：无 IMMERSIVE 时是 ADAPTIVE/ADAPTIVE，不是降级组件。
    */
   private hdsFloatingStyle(): HdsTabsFloatingStyle {
-    // re-ui：补两个官方字段（均 @since 6.1.0(23)，HdsTabsFloatingStyle 全字段 optional）
-    //  · lightColor —— HDS 页签的光感色（触摸交互时胶囊表面的反馈光），取品牌蓝；
-    //  · thermoCtrl —— 交给系统温控调节材质表现，长时间阅读时系统自动降精度保帧率。
-    // 材质档位仍走 hdsParamsAuto()（系统自适应）—— 官方明确推荐自适应而非写死档位。
+    // re-ui 二轮（真机回传缺陷②）：**撤掉 lightColor**。
+    // 上一轮给胶囊传了品牌蓝光感色，本意是"触摸时表面起一层反馈光"，但真机两档都拍成了
+    // **常驻**光斑：胶囊中部（未选中的"发现"格）出现一团羽化蓝光，浅色档取色
+    // #94B4FF~#B1C7FF、深色档 #234DA1~#2F4E8F，宽度远超一个页签的命中区，且点它没有任何反应
+    // ⇒ 用户的原话是"疑似存在无法正常点击的按钮导致的蓝色区块"。这个字段在 HDS 档不是
+    // 按压瞬态而是持续铺底，观感就是多了一个假按钮 ⇒ 撤掉，只留 thermoCtrl。
+    // 选中态由我们自绘的品牌淡底（TabItem 里那枚 32x20）表达，反馈足够且不越界。
     const style: HdsTabsFloatingStyle = {
       barBottomMargin: Dim.floatingBarBottom,
       adaptToHandedness: true,
-      lightColor: SurfaceMaterial.lightColor(this.isDark),
       thermoCtrl: MaterialTokens.thermoCtrl,
       systemMaterialEffect: SurfaceMaterial.hdsParamsAuto(),
       gradientMask: this.hdsMaskStyle()

@@ -11,7 +11,8 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { Anim } from '../view/common/Anim';
 import { LoadingView, EmptyView, ErrorView } from '../view/common/StateViews';
 import { MangaRepository } from '../data/db/MangaRepository';
 import { MangaSummary, ReadProgress } from '../data/model/Models';
@@ -54,14 +55,14 @@ struct HistoryRowItem {
         .width(44)
         .height(58)
         .objectFit(ImageFit.Cover)
-        .borderRadius(6)
+        .borderRadius(Rad.sm)
         .backgroundColor(Theme.coverColor(this.isDark))
         .draggable(false)
         .margin({ right: 12 })
 
       Column() {
         Text(this.cvtShow(this.title))
-          .fontSize(14)
+          .fontSize(Type.bodyM)
           .fontColor(Theme.text1(this.isDark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -69,7 +70,7 @@ struct HistoryRowItem {
           .textAlign(TextAlign.Start)
 
         Text(this.sub)
-          .fontSize(12)
+          .fontSize(Type.bodyS)
           .fontColor(Theme.text2(this.isDark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -81,7 +82,7 @@ struct HistoryRowItem {
       .alignItems(HorizontalAlign.Start)
 
       Text(this.time)
-        .fontSize(11)
+        .fontSize(Type.captionL)
         .fontColor(Theme.text3(this.isDark))
         .margin({ left: 8 })
     }
@@ -90,9 +91,20 @@ struct HistoryRowItem {
     .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT })
+    // re-ui 二轮（缺陷④）：行按压态（@Styles 见本组件末尾）
+    .stateStyles({ pressed: this.rowPressed })
     .onClick(() => {
       this.onTap();
     })
+  }
+
+  /**
+   * re-ui 二轮（缺陷④）：行按压态。@Styles 体内一次 this 都不读（底色走 Theme.pressTint 常量），
+   * 且刻意**不给 normal** —— 给了会把节点常态背景盖掉（与 pages/SettingPage.ets 同一口径）。
+   */
+  @Styles
+  rowPressed() {
+    .backgroundColor(Theme.pressTint)
   }
 }
 
@@ -224,6 +236,19 @@ struct HistoryPage {
     return y === nowY ? md : (y + '-' + md);
   }
 
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+  }
+
   build() {
     Column() {
       BreezeTopBar({
@@ -261,7 +286,7 @@ struct HistoryPage {
           .layoutWeight(1)
       } else {
         List({ space: 0 }) {
-          ForEach(this.rows, (it: HistoryEntry) => {
+          ForEach(this.rows, (it: HistoryEntry, index: number) => {
             ListItem() {
               HistoryRowItem({
                 coverUrl: it.coverUrl,
@@ -274,6 +299,10 @@ struct HistoryPage {
                 }
               })
             }
+              // re-ui 二轮（缺陷④）：阅读记录错峰进场；只给前 Anim.staggerCap 条 delay ——
+              // TransitionEffect 没有进/退场分开的入口，delay 对退场同样生效，
+              // 尾部条目带 delay 会让删除后的回流僵一下（书架那次踩过）。
+              .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
           }, (it: HistoryEntry) => it.mangaId + '_' + it.updatedAt)
         }
         .width('100%')

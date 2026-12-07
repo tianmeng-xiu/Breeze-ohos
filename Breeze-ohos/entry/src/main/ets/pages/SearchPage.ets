@@ -31,7 +31,7 @@ import { KeyboardAvoidMode, promptAction, router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
 import { MangaGridCard } from '../view/common/MangaGridCard';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
 import { Anim } from '../view/common/Anim';
 import { LoadingView, EmptyView, ErrorView } from '../view/common/StateViews';
 import { SourceManager } from '../data/source/SourceManager';
@@ -962,6 +962,19 @@ struct SearchPage {
       });
   }
 
+  /**
+   * re-ui 二轮（缺陷④：动画覆盖要成面）：补齐页级转场，与 pages/Index.ets（书架宿主）、
+   * pages/DetailPage.ets、pages/ReaderPage.ets 已有那档**同 duration 同 curve 同构造**的交叉淡入淡出。
+   * 此前本页吃 router 默认推拉，而详情页那侧是 360 ms 淡入淡出 ⇒ 两套方向感叠在一起就是「不统一」
+   * （同 pages/Index.ets 那条裁定：两页四写点全同，方向感只交给封面共享元素）。
+   */
+  pageTransition() {
+    PageTransitionEnter({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+    PageTransitionExit({ duration: Anim.pageHero, curve: Anim.curveEaseOut() })
+      .opacity(0);
+  }
+
   build() {
     Column() {
       BreezeTopBar({
@@ -1037,7 +1050,7 @@ struct SearchPage {
           // 所以 placeholder 文案一个字没改。参考图里按钮与正文之间也没有竖分隔线（唯一的高竖列
           // x184-186 落在 placeholder 字形里，是笔画不是线），我们也不用额外画。
           // 竖向无影响：.height(GlassStyle.toolSearchH) 定高 40，按钮画在框内，工具区那条实测链不吃它。
-          .searchButton('搜索', { fontSize: 15, fontColor: Theme.brand, autoDisable: true })
+          .searchButton('搜索', { fontSize: 15, fontColor: Theme.brandOf(this.isDark), autoDisable: true })
 
           // 来源切换条（含「全部」聚合项）：横向 List 而非 Scroll 加 Row。
           // 换掉的理由：Scroll 的行尾没有内容偏移可用，最后一枚 chip 永远贴屏幕右缘，看着像渲染坏了；
@@ -1047,13 +1060,13 @@ struct SearchPage {
             ForEach(this.chips, (chip: SourceInfo, index: number) => {
               ListItem() {
                 Text(chip.name)
-                  .fontSize(13)
+                  .fontSize(Type.bodyM)
                   .fontColor(this.chipIndex === index ? Theme.white : Theme.text1(this.isDark))
-                  .backgroundColor(this.chipIndex === index ? Theme.brand : GlassStyle.chipBg(this.isDark))
+                  .backgroundColor(this.chipIndex === index ? Theme.brandOf(this.isDark) : GlassStyle.chipBg(this.isDark))
                   // 选中态实底不描边，未选中态才加玻璃细边（静态玻璃，见 GlassStyle 头注释）
                   .borderWidth(this.chipIndex === index ? 0 : GlassStyle.strokeWidth())
                   .borderColor(GlassStyle.stroke(this.isDark))
-                  .borderRadius(Dim.radius)
+                  .borderRadius(Rad.md)
                   .padding({ left: 14, right: 14 })
                   .maxLines(1)
                   // 一条 constraintSize 管两件事（两条会互相覆盖，别拆着写）：
@@ -1146,13 +1159,13 @@ struct SearchPage {
             Column() {
               Row() {
                 Text('搜索记录')
-                  .fontSize(13)
+                  .fontSize(Type.bodyM)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.text2(this.isDark))
                   .layoutWeight(1)
                 // 长按删单条的使用提示（不加这行没人知道能长按）
                 Text('长按可删除')
-                  .fontSize(11)
+                  .fontSize(Type.captionL)
                   .fontColor(Theme.text3(this.isDark))
                   .margin({ right: 10 })
                 // 清空：换成流动玻璃按钮（静态玻璃加 rotate 驱动的双边缘光效，见 GlassStyle 头注释）
@@ -1174,10 +1187,10 @@ struct SearchPage {
               Flex({ wrap: FlexWrap.Wrap }) {
                 ForEach(this.history, (kw: string) => {
                   Text(kw)
-                    .fontSize(12)
+                    .fontSize(Type.bodyS)
                     .fontColor(Theme.text2(this.isDark))
                     .backgroundColor(Theme.fillColor(this.isDark))
-                    .borderRadius(14)
+                    .borderRadius(Rad.md)
                     .height(28)
                     .padding({ left: 12, right: 12 })
                     .margin({ right: 8, bottom: 8 })
@@ -1241,7 +1254,7 @@ struct SearchPage {
         Column() {
           if (this.partialMsg.length > 0) {
             Text(this.partialMsg)
-              .fontSize(11)
+              .fontSize(Type.captionL)
               .fontColor(Theme.warning)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1250,7 +1263,7 @@ struct SearchPage {
               .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
           }
           Text('搜索结果 ' + this.items.length + ' 条')
-            .fontSize(13)
+            .fontSize(Type.bodyM)
             .fontWeight(FontWeight.Medium)
             .fontColor(Theme.text2(this.isDark))
             .width('100%')
@@ -1316,14 +1329,14 @@ struct SearchPage {
               LoadingProgress()
                 .width(16)
                 .height(16)
-                .color(Theme.brand)
+                .color(Theme.brandOf(this.isDark))
                 .margin({ right: 6 })
               Text('加载中…')
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
             } else if (this.moreState === 'end') {
               Text('没有更多了')
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
             } else if (this.moreState === 'fail') {
               // s34 第 1 条（用户原话「也没有按钮让其重新加载」）：原来这里是一行 12fp 的橙字，
@@ -1336,21 +1349,21 @@ struct SearchPage {
               //   零条目那条兜底路径算出来的），此时没人说失败，得自己说。
               if (this.partialMsg.length === 0) {
                 Text('有图源加载失败')
-                  .fontSize(12)
+                  .fontSize(Type.bodyS)
                   .fontColor(Theme.warning)
                   .margin({ right: 10 })
               }
               Button('重新加载', { type: ButtonType.Capsule, stateEffect: true })
                 .height(28)
-                .fontSize(12)
-                .backgroundColor(Theme.brand)
+                .fontSize(Type.bodyS)
+                .backgroundColor(Theme.brandOf(this.isDark))
                 .fontColor(Theme.white)
                 .onClick((): void => {
                   this.retryMore();
                 })
             } else {
               Text('继续下滑加载更多')
-                .fontSize(12)
+                .fontSize(Type.bodyS)
                 .fontColor(Theme.text3(this.isDark))
             }
           }
