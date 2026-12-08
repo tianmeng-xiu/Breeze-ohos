@@ -11,9 +11,10 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
-import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { Theme, Dim, Type } from '../view/common/Theme';
 import { Anim } from '../view/common/Anim';
 import { LoadingView, EmptyView, ErrorView } from '../view/common/StateViews';
+import { CoverImage } from '../view/common/CoverImage';
 import { MangaRepository } from '../data/db/MangaRepository';
 import { MangaSummary, ReadProgress } from '../data/model/Models';
 import { DetailParams } from '../view/detail/DetailParams';
@@ -22,6 +23,8 @@ import { TextConvert } from '../util/TextConvert';
 @Component
 struct HistoryRowItem {
   coverUrl: string = '';
+  /** 图源 id：s116fix 修① 起要往下传给 CoverImage（ImageCache 靠它判定该由插件取字节还是宿主直连） */
+  sourceId: string = '';
   title: string = '';
   sub: string = '';
   time: string = '';
@@ -51,13 +54,14 @@ struct HistoryRowItem {
 
   build() {
     Row() {
-      Image(this.coverUrl.length > 0 ? this.coverUrl : $r('app.media.ic_app'))
-        .width(44)
-        .height(58)
-        .objectFit(ImageFit.Cover)
-        .borderRadius(Rad.sm)
-        .backgroundColor(Theme.coverColor(this.isDark))
-        .draggable(false)
+      // s116fix 修①：原先是裸 `Image(this.coverUrl)` —— 由 Image 自己发请求，不带插件源要的
+      // 风控头也不落受控缓存 ⇒ 带防盗链的域「部分封面永远出不来」。改走 CoverImage。
+      CoverImage({
+        coverUrl: this.coverUrl,
+        sourceId: this.sourceId,
+        w: 44,
+        h: 58
+      })
         .margin({ right: 12 })
 
       Column() {
@@ -280,6 +284,7 @@ struct HistoryPage {
             ListItem() {
               HistoryRowItem({
                 coverUrl: it.coverUrl,
+                sourceId: it.sourceId,
                 title: it.title,
                 sub: this.subText(it),
                 time: this.timeText(it.updatedAt),

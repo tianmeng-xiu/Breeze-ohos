@@ -101,6 +101,17 @@ export class HttpClient {
     if (raw instanceof ArrayBuffer) {
       return raw as ArrayBuffer;
     }
+    // s117：响应体为空时，ArkHTTP 交回来的**不一定**是 0 长度 ArrayBuffer —— 空体常常是空串，
+    // 个别情况是 undefined。旧写法在这种情况下抛「响应类型异常」，于是上游那种「200 + 0 字节」
+    // 在宿主腿表现为一句类型异常，**永远走不到**调用方的空字节判定（重试也就无从谈起）。
+    // 这里把它归一成 0 长度 ArrayBuffer：空是空，但它是「一个空的响应体」这个**事实**，
+    // 不是一种类型错误 —— 判空与重试的口径统一交给 ImageCache（EMPTY_RETRY_MAX）。
+    if (typeof raw === 'string' && (raw as string).length === 0) {
+      return new ArrayBuffer(0);
+    }
+    if (raw === undefined || raw === null) {
+      return new ArrayBuffer(0);
+    }
     throw new Error('网络响应类型异常：期望二进制，实际不是');
   }
 

@@ -127,17 +127,16 @@ export struct BreezeTopBar {
       Row() {
         if (this.showBack) {
           // 返回：24vp 图标 / 40x40vp 热区
+          // s117：自绘 Path 撤下（用户回传 = 「图示不合理，比例要正确」）。旧写法 24 盒里曲线只占
+          // x∈[7.5,15.5] × y∈[5,19]，又小又窄且 x 中心 11.5 ≠ 12 ⇒ 真机看着偏左、比系统返回小一圈。
+          // 换成官方符号 chevron_left（与本仓 RowChevron 的 chevron_right 同一符号体系，名字已在
+          // openharmony/ets/build-tools/ets-loader/sysResource.js 核实 = 125832663；写错会报
+          // 10903329 Unknown resource name）。矢量符号的几何由系统排版，比例天然正确。
           Stack() {
-            Path({
-              width: Dim.backIcon,
-              height: Dim.backIcon,
-              commands: 'M15.5 5 L7.5 12 L15.5 19'
-            })
-              .stroke(Theme.text1(this.isDark))
-              .strokeWidth(2)
-              .strokeLineCap(LineCapStyle.Round)
-              .strokeLineJoin(LineJoinStyle.Round)
-              .fill(Color.Transparent)
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontSize(Dim.backIcon)
+              .fontColor([Theme.text1(this.isDark)])
+              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
           }
           .width(Dim.backHit)
           .height(Dim.backHit)

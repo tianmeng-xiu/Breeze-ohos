@@ -400,9 +400,14 @@ export class PluginDetail {
   }
 
   /**
-   * 详情增强：一次 getComicDetail 拿全（统计 + 相关推荐 + 章节数）。
+   * 详情增强：读**一次** getComicDetail 的原始回包（统计 + 相关推荐 + 章节数）。
    * 与 Adapter.fetchDetail 用同一个 fnPath，只是**不摊平**、直接读 NormalComicAllInfo 的字段。
    * 失败返回 empty=true 的空壳，不抛。
+   * s115fix 修①：出口从 callExt 换成 ad.detailRaw —— 这一路与 fetchDetail / fetchChapters
+   * 共用适配器里的「在飞合流」表，详情页一次进页 = 一次 getComicDetail（旧写法三发同名请求
+   * 排在同一个 qjs worker 上，是「部分书首次点进去加载失败」的放大项，详见 PluginSourceAdapter.callDetail）。
+   * action 文案「详情增强失败」一字未动（它只在抢不到首发归属时才有机会上屏，而详情页那条
+   * 路只 Logger.w，不抢文案）。
    */
   static async extras(sourceId: string, mangaId: string): Promise<ComicExtras> {
     const out: ComicExtras = new ComicExtras();
@@ -410,11 +415,9 @@ export class PluginDetail {
     if (ad === null) {
       return out;
     }
-    const a: ComicIdArg = new ComicIdArg();
-    a.comicId = mangaId;
     let o: ESObject;
     try {
-      o = await ad.callExt('详情增强失败', 'getComicDetail', a);
+      o = await ad.detailRaw('详情增强失败', mangaId);
     } catch (e) {
       Logger.w('详情增强：' + (e as Error).message);
       return out;

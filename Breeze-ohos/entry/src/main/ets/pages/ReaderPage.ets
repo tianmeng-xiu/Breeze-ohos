@@ -134,7 +134,10 @@ struct ReaderPage {
     if (this.heldHero !== undefined && this.heroReadyUrl === url) {
       return;
     }
-    ImageCache.getInstance().load(url)
+    // s116fix 修①：这一发也带上图源 id。除了「该由插件取字节」这个正解之外，还有一个必须一致
+    // 的理由：详情页头图（DetailCover）与这枚退场浮层画的是**同一张封面**，两边的缓存键必须
+    // 同一把 —— 一边带 sourceId 一边不带会各存一份、各下一次，退场那一刻又多一条取图链路。
+    ImageCache.getInstance().loadCover(url, this.params.sourceId)
       .then((pm: image.PixelMap): void => {
         this.setHero(pm, url);
       })

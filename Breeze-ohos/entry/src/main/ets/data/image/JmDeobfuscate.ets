@@ -120,9 +120,13 @@ export function rearrangeBlocks(
     if (srcEnd > total || dstBegin + len > total) {
       return false;
     }
-    for (let k = 0; k < len; k++) {
-      dv[dstBegin + k] = sv[srcBegin + k];
-    }
+    // s116 性能（用户报「加载时下滑严重卡顿掉帧」）：这一段原本是**逐字节单赋值**，
+    // 1080x2400 RGBA ≈ 10 MB ⇒ 每页约 1e7 次 JS 元素写，且它跑在 ArkTS 主线程上
+    // （readPixelsToBuffer / writeBufferToPixels 两端都在主线程，中间这段纯 JS 也在）。
+    // TypedArray.set(subarray) 是同源同布局的整块搬移（底层 memmove 语义），与逐字节
+    // 赋值的落点逐像素等价：dst 布局、块序、越界判定一行都没动，只是把 1e7 次解释执行
+    // 换成一次原生拷贝。subarray 是视图不拷贝，所以中间不产生第二个 10 MB 分配。
+    dv.set(sv.subarray(srcBegin, srcEnd), dstBegin);
     dstY += len / rowBytes;
   }
   return true;

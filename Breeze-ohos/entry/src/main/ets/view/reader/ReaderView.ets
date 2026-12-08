@@ -4226,17 +4226,13 @@ export struct ReaderView {
   ReaderTopBar() {
     Column() {
       Row() {
+        // s117：与 view/common/BreezeTopBar.ets 返回键同步换官方符号 chevron_left（旧自绘 Path
+        // 比例不对的判据与符号名核实记录写在那边，两处必须一起改）。
         Stack() {
-          Path({
-            width: Dim.backIcon,
-            height: Dim.backIcon,
-            commands: 'M15.5 5 L7.5 12 L15.5 19'
-          })
-            .stroke(Theme.white)
-            .strokeWidth(2)
-            .strokeLineCap(LineCapStyle.Round)
-            .strokeLineJoin(LineJoinStyle.Round)
-            .fill(Color.Transparent)
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(Dim.backIcon)
+            .fontColor([Theme.white])
+            .renderingStrategy(SymbolRenderingStrategy.SINGLE)
         }
         .width(Dim.backHit)
         .height(Dim.backHit)

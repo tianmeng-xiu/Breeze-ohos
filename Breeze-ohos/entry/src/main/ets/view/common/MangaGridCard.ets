@@ -18,6 +18,16 @@ export struct MangaGridCard {
   @Prop @Watch('onCoverChanged') coverUrl: string = '';
   /** 图源小字（如 MangaDex / 禁漫天堂） */
   @Prop sourceName: string = '';
+  /**
+   * 图源 id（形如 plugin:<uuid>）。s116fix 修① 起必传：以前 load(coverUrl) 传下去的 sourceId
+   * 是空串 ⇒ ImageCache 里 `isPlugin` 恒 false ⇒ **封面从来不走插件的 fetchImage**，只用宿主
+   * HttpClient（不带图源要的风控/来源头）⇒ 带防盗链的域就是「部分封面永远出不来」。
+   * 空串仍按宿主直连处理（与改造前同一条腿，内置图源行为零变化）。
+   * ★同时挂 @Watch：虚拟滚动复用的节点若只换了图源而封面地址恰好相同（两家源共用同一个 CDN
+   *   直链是有的），不 watch 这一位就会沿用按旧图源取到的那一张。两个 watch 同时触发的双取
+   *   不致命 —— loadPage 有单飞合流，两次只会真打一发。
+   */
+  @Prop @Watch('onCoverChanged') sourceId: string = '';
   @StorageProp('isDark') isDark: boolean = false;
   /**
    * 简繁转换版本号（util/TextConvert.bumpRev 在词典就绪或切档后自增）。
@@ -84,7 +94,7 @@ export struct MangaGridCard {
       return;
     }
     try {
-      const map: image.PixelMap = await ImageCache.getInstance().load(this.coverUrl);
+      const map: image.PixelMap = await ImageCache.getInstance().loadCover(this.coverUrl, this.sourceId);
       this.setShown(map);
     } catch (err) {
       const e = err as BusinessError;

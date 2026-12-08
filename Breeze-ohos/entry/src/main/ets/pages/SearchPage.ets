@@ -1279,6 +1279,7 @@ struct SearchPage {
               MangaGridCard({
                 title: item.title,
                 coverUrl: item.coverUrl,
+                sourceId: item.sourceId,
                 sourceName: this.sourceNameOf(item.sourceId)
               })
             }

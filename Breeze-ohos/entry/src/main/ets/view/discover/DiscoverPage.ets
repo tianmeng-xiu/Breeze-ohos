@@ -20,6 +20,7 @@ import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
 import { Anim } from '../common/Anim';
 import { TabAutoHide } from '../common/TabAutoHide';
 import { LoadingView, EmptyView, ErrorView } from '../common/StateViews';
+import { CoverImage } from '../common/CoverImage';
 import { SourceManager } from '../../data/source/SourceManager';
 import { MangaSource } from '../../data/source/Source';
 import { MangaSummary, SourceInfo } from '../../data/model/Models';
@@ -309,17 +310,18 @@ export struct DiscoverPage {
         .backgroundColor(rank <= 3 ? Theme.brandTint(this.isDark) : Theme.fillColor(this.isDark))
         .borderRadius(Rad.sm)
 
-      Image(item.coverUrl.length > 0 ? item.coverUrl : $r('app.media.ic_app'))
-        .width(44)
-        .height(58)
-        .objectFit(ImageFit.Cover)
-        .borderRadius(Rad.sm)
-        .backgroundColor(Theme.coverColor(this.isDark))
+      // s116fix 修①：原先是裸 `Image(item.coverUrl)` —— 由 Image 自己发请求，不带插件源要的
+      // 风控头也不落受控缓存 ⇒ 带防盗链的域「部分封面永远出不来」。改走 CoverImage，
+      // 投影与内容过渡由 props 传进去（各处原观感不变），margin 仍留在调用方。
+      CoverImage({
+        coverUrl: item.coverUrl,
+        sourceId: item.sourceId,
+        w: 44,
+        h: 58,
+        elevate: true,
+        fade: true
+      })
         .margin({ left: Gap.md, right: Gap.md })
-        .draggable(false)
-        // re-ui：与书架同一套 —— 官方图片内容过渡（淡入而非硬切）+ 极淡投影抬层次
-        .contentTransition(ContentTransitionEffect.OPACITY)
-        .shadow({ radius: Gap.sm, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
 
       Column() {
         Text(this.cvtShow(item.title))

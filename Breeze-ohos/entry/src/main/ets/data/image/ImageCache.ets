@@ -143,6 +143,22 @@ function hostOf(url: string): string {
   return h.length > 60 ? h.slice(0, 60) : h;
 }
 
+/**
+ * s117：宿主腿「空字节」重试的最大尝试次数（含首次）。
+ * 为什么是 3：CDN 空响应是随机的（本机 curl 实测：同一封面 URL 第一次 200/0、第二次 200/77114），
+ * 一次重试通常就回全；3 只是给这条重试封顶，别学退避算法把它当限流药。
+ */
+const EMPTY_RETRY_MAX: number = 3;
+/** s117：空字节重试的定长间隔（毫秒）。同上 —— 这是抖动不是限流，所以是定长而不是递增。 */
+const EMPTY_RETRY_GAP_MS: number = 150;
+
+/** s117：空字节重试的定长等待（与 BookshelfPage/CacheAudit 同款写法，ArkTS 可用的最小睡眠）。 */
+function sleepMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void): void => {
+    setTimeout(resolve, ms);
+  });
+}
+
 /** 错误码（取不到返回 0）：UI 只放数字码，完整错因留在日志里（系统 message 可能带路径）。 */
 function errCode(err: Object): number {
   const be = err as BusinessError;
@@ -486,6 +502,25 @@ export class ImageCache {
   }
 
   /**
+   * s116fix 修①：带图源上下文的封面/缩略图取图。
+   * 为什么必须单独开这一道口（而不是继续用 load(url)）：load(url) 传下去的 sourceId 是空串
+   * ⇒ loadPage 里 `isPlugin = sourceId.length > 0 && startsWith('plugin:')` **恒 false**
+   * ⇒ 封面**从来不走**插件的 fetchImageBytes，只用宿主 HttpClient（不带图源要的风控/来源头）。
+   * 这正是「网络正常却**部分**封面不加载」的成因：宿主那条腿对站点的防盗链头是裸的，
+   * 能不能拿到全看运气与具体域，于是同一屏里有的封面出画、有的一直是占位块。
+   * 阅读器页图早就走插件通道（s6j），封面这条路一直没跟上 —— 本方法就是补齐这一条。
+   *
+   * 三条安全性说明：
+   * ① chapterId 传空串 ⇒ PluginImageOps.deobfIntent 里 `parseInt('') = NaN` ⇒ 恒返 ''，
+   *    所以封面**不会**被 JM 分块重排误伤（封面根本没被切块，重排会把它弄花）；
+   * ② ext 传空串 ⇒ 封面地址是真实直链（不是 e-hentai 那类取图哨兵），不需要页面上下文；
+   * ③ 非插件 sourceId（内置图源）走的是与 load(url) 完全相同的宿主 HTTP，行为零变化。
+   */
+  async loadCover(url: string, sourceId: string): Promise<image.PixelMap> {
+    return this.loadPage(url, sourceId, '', '');
+  }
+
+  /**
    * 取漫画页图（s6j）：sourceId 是插件图源且通道已接线 ⇒ 用插件 fetchImageBytes 取字节
    * （带 Referer/风控头），再按意图做 JM 分块反混淆。
    * 缓存口径（重要）：**磁盘存的永远是原始字节**，反混淆每次解码后重做（检测开销 ~1e5 次减法，
@@ -601,7 +636,7 @@ export class ImageCache {
     const name: string = await this.hashName(key);
     const path: string = this.cacheRoot + '/' + name + DISK_EXT;
 
-    let buf: ArrayBuffer | null = this.readFile(path);
+    let buf: ArrayBuffer | null = await this.readFile(path);
     // fromNet 只区分「磁盘 vs 网络」，插件取回的字节同样算非网络，所以「字节最终来自哪条通道」
     // 必须另钉一枚旗子，否则 pf 与 df 永远分不开。
     let fromPlugin: boolean = false;
@@ -617,7 +652,18 @@ export class ImageCache {
       ImageCache.lastImageHost = hostOf(url);
       try {
         const got: ArrayBuffer | null = await ch.fetch(sourceId, url, ext);
-        if (got !== null) {
+        if (got !== null && got.byteLength === 0) {
+          // s117（★封面「部分一直不加载」的真根因，本机 curl 逐 id 实测取证）：
+          // 上游 CDN 对**部分作品**的封面回 **HTTP 200 + 0 字节**，插件那条腿的 axios 视之为成功、
+          // 原样交回一个空 Uint8Array。旧写法 `if (got !== null)` 只看「非 null」就当成拿到了字节
+          // ⇒ 不再回落宿主腿 ⇒ 直接进 decode(0 字节) 抛「解码失败」⇒ 这一张整条链当场死掉，
+          // 用户看到的就是「网络一切正常，但总有几本书的封面永远是个灰块」。
+          // 空字节不是「成功」也不是「异常」，它是一种**第三种结果**：必须显式判掉，
+          // 让 buf 保持 null ⇒ 自然落到下面的宿主腿（宿主腿同样判空 + 重试，见 EMPTY_RETRY_MAX）。
+          ImageCache.emptyBytes++;
+          ImageCache.lastPluginImageErr = 'empty body (200 with 0 bytes)';
+          Logger.w('插件取图返回空字节（上游空响应，转宿主腿重试）：host=' + hostOf(url));
+        } else if (got !== null) {
           buf = got;
           fromPlugin = true;
           ImageCache.pluginImageHits++;
@@ -638,14 +684,50 @@ export class ImageCache {
     if (buf === null) {
       ImageCache.hostImageTries++;
       ImageCache.lastImageHost = hostOf(url);
-      try {
-        buf = await HttpClient.getInstance().getBytes(url);
-      } catch (err) {
-        ImageCache.hostImageFails++;
-        // 这一条 catch 必抛 ⇒ 直接记一次失败出口（对账恒等式见字段块注释）
+      // s117：宿主腿同样要判空字节，而且要重试 —— 上游那种「200 + 0 字节」是**随机**的
+      // （本机 curl 实测：同一封面 URL 第一次 200/0，隔一次再打就 200/77114 全量到货）。
+      // 所以这里不是「重试救不回的错误」，而是「再要一次就大概率有了」：定长间隔 150ms、
+      // 共 EMPTY_RETRY_MAX 次（含首次）。刻意不做指数退避：那是限流的药，不是抖动的药；
+      // 而封面在列表里是并排几十张，退避会把「一屏封面补齐」拖成肉眼可见的逐个慢出。
+      // 三次仍空才认输，认输时给的是**这一张的真实结论**（源上真没这张封面 / 源站故障），
+      // 不再让 0 字节混进 decode 变成一句语义错误的「图片解码失败」。
+      // ★写法说明：① 取字节与判空**分开**收口（failErr 先落地再处理），不在同一个 try 里 throw-再-catch
+      // 自己刚抛的那句 —— 靠比对 message 文本来区分「自己的空响应」和「网络异常」是脆的，
+      // 文案一改就会把 pfail 记两次。② 循环用**有界** for（不用 for(;;)）：循环体只负责「拿到就 break、
+      // 没拿到就再试」，认输统一在循环外用 buf===null 兜住 —— 既满足 ArkTS 的空值流分析
+      // （decode 要非空字节），也让 pfail 只可能加一次。
+      for (let attempt: number = 1; attempt <= EMPTY_RETRY_MAX; attempt++) {
+        let got: ArrayBuffer | null = null;
+        let failErr: Object | null = null;
+        try {
+          got = await HttpClient.getInstance().getBytes(url);
+        } catch (err) {
+          failErr = err as Object;
+        }
+        if (failErr !== null) {
+          // 这一条必抛 ⇒ 直接记一次失败出口（对账恒等式见字段块注释）
+          ImageCache.hostImageFails++;
+          ImageCache.pageFailed++;
+          ImageCache.lastHostImageErr = errBrief(failErr);
+          throw this.wrap(failErr, '图片下载失败');
+        }
+        if (got !== null && got.byteLength > 0) {
+          buf = got;
+          break;
+        }
+        ImageCache.emptyBytes++;
+        if (attempt < EMPTY_RETRY_MAX) {
+          Logger.w('宿主取图返回空字节，重试 ' + attempt + '/' + EMPTY_RETRY_MAX + '：host=' + hostOf(url));
+          await sleepMs(EMPTY_RETRY_GAP_MS);
+        }
+      }
+      if (buf === null) {
+        // 到这里就是「连续 EMPTY_RETRY_MAX 次都回空响应」：这一张在源上确实没有（作品被删/被限，
+        // CDN 对缺失封面也回 200 空体，本机 5 个 id × 4 次实测恒 0 字节）。给的是这张图的真实结论，
+        // 不再让 0 字节混进 decode 变成一句语义错误的「图片解码失败」。
         ImageCache.pageFailed++;
-        ImageCache.lastHostImageErr = errBrief(err as Object);
-        throw this.wrap(err, '图片下载失败');
+        ImageCache.lastHostImageErr = 'empty body (200 with 0 bytes)';
+        throw new Error('图片下载失败：上游返回空响应（该图在源站不存在或源站故障）');
       }
     }
 
@@ -811,6 +893,13 @@ export class ImageCache {
   static lastHostImageErr: string = '';
   /** 最后一次走插件通道的图源 id（形如 plugin:uuid，多图并存时用来对上号）。 */
   static lastImageSource: string = '';
+  /**
+   * s117：取回**0 字节**的次数（插件腿与宿主腿合并计，宿主腿每次尝试各计一枚）。
+   * 这一枚是把「200 + 空响应」从「解码失败」里摘出来的唯一判据：
+   *   empty>0 且 pfail>0 ⇒ 就是上游空响应，修法在重试/换源，不在解码；
+   *   empty=0 且 pfail>0 ⇒ 才是真·网络失败或真·坏字节。
+   */
+  static emptyBytes: number = 0;
   /**
    * 最后一次取图的**主机名**（刻意只到 host：像 s3 / img / storage-b 这类 CDN 域名是判
    * 「可达性问题」还是「风控问题」的关键；完整 URL 的路径里带作品号 = 用户浏览痕迹，不进诊断）。
@@ -1058,6 +1147,11 @@ export class ImageCache {
 
   /** s25 边缘采样入口（只记账、吞异常，不参与任何渲染判定）；去重与排期由消费侧负责。 */
   static probeEdges(pm: image.PixelMap): void {
+    // 三条件判据必须整组采（缺一条边带的结论不足以定形态），所以这里只扣一格预算、
+    // 扣不到就整组跳过，绝不出现「只有上边有数、下边没数」的半截计数。
+    if (!ImageCache.takeProbeBudget()) {
+      return;
+    }
     ImageCache.probeEdgesOnce(pm).catch((): void => {
       ImageCache.edgeUnknown++;
     });
@@ -1099,6 +1193,9 @@ export class ImageCache {
       + (ImageCache.channelNull > 0 ? ' cn=' + ImageCache.channelNull : '')
       + (ImageCache.lastPageIntentLen > 0 ? ' pil=' + ImageCache.lastPageIntentLen : '')
       + (ImageCache.lastProbeErr.length > 0 ? ' pkb=' + ImageCache.lastProbeErr : '')
+      // s117：empty = 取回 0 字节的次数（插件腿 + 宿主腿每次尝试各计一枚）。
+      // 读法：empty>0 且 pfail 也在涨 ⇒ 上游「200 + 空响应」，既不是解码坏了也不是网络坏了。
+      + (ImageCache.emptyBytes > 0 ? ' empty=' + ImageCache.emptyBytes : '')
       // s16 第 2 条：sz= 命中/读到字节/调用 三档（只在 16 号行内读，别和 17 号行的 hit= 混义）
       + ' sz=' + ImageCache.sizeProbeHits + '/' + ImageCache.sizeProbeDisk + '/' + ImageCache.sizeProbeCalls
       // s17 第 5 条：extMiss = 地址是插件取图哨兵而手里没有 extern（页表那一位在链路上被丢了）；
@@ -1173,7 +1270,10 @@ export class ImageCache {
       const name: string = await this.hashName(key);
       const path: string = this.cacheRoot + '/' + name + DISK_EXT;
       // readFile 自带 pathExists 闸门（accessSync 取返回值那条口径），目录被系统回收时返 null 而不抛。
-      const buf: ArrayBuffer | null = this.readFile(path);
+      // s116fix 修④：这一发现在也是异步的 —— 它跑在滚动路径上（列表每行首帧都要预探一次尺寸），
+      // 旧的同步读正是「加载时向下滑动掉帧」里 IO 那一半；本方法体本就整个包在 try/catch 里，
+      // 语义零变化（读不到一律返 0 让调用方回落窄骨架）。
+      const buf: ArrayBuffer | null = await this.readFile(path);
       if (buf === null) {
         return 0;
       }
@@ -1706,6 +1806,9 @@ export class ImageCache {
    * 调用方负责按实例去重（同一次挂载只报一次），见 view/reader/ReaderView.ets 的 setShown。
    */
   static probeShown(pm: image.PixelMap): void {
+    if (!ImageCache.takeProbeBudget()) {
+      return;
+    }
     ImageCache.probeBlack(pm).then((v: number): void => {
       if (v === 1) {
         ImageCache.showBlack++;
@@ -1720,11 +1823,39 @@ export class ImageCache {
   }
 
   /**
+   * s116fix 修④（消费侧）：**每进程**的上屏态探针预算。三个上屏态入口（probeShown /
+   * probeShownLate / probeEdges）合起来每张要上屏的位图要跑 5 次 readPixelsToArea
+   * （挂载 1 + 延迟复检 1 + 上下边缘 3 条带串行），全部落在滚动那一侧的帧上。
+   * 这三档是**纯诊断**（只进 at= / late= / edge= 计数，不产出任何上屏结果，也不影响写盘 ——
+   * 写盘那道「判黑才落盘」在解码侧的 probeBlack 上，那条一字未动），所以它们对画面的贡献是零、
+   * 对帧时间的贡献是每帧都有。快翻一章几十页 ⇒ 上百次原生取样 + 等量事件循环往返。
+   * ★预算制而不是开关：诊断还得能用（真机回传时这几档是判「黑区」成因的主要证据），
+   *   但只值前若干张。200 轮的取值口径 = 足够覆盖「装完先翻两三章把证据带回来」的用法，
+   *   又远小于一整天阅读会产生的张数；用完即静默，不新增任何计数键与提示串字段
+   *   （用户 m06710 明令诊断体系往清零方向走，这里只减不加）。
+   * 归零后行为 = 直接 return，三个入口的既有语义都是「fire and forget、失败只记 unknown」，
+   * 所以跳过一次既不改变渲染输入也不改变任何判据。
+   */
+  private static showProbeBudget: number = 200;
+
+  /** 取一次上屏态探针预算；用完返 false（调用方应直接跳过这次取样）。 */
+  private static takeProbeBudget(): boolean {
+    if (ImageCache.showProbeBudget <= 0) {
+      return false;
+    }
+    ImageCache.showProbeBudget--;
+    return true;
+  }
+
+  /**
    * s25 纯探针批次（3）：延迟复检入口。先 isReleased() 直读（抛或真都算「复检时已释放」单独记一档，
    * 不混进 lateUnknown），再走同一枚 probeBand 分三档。这张位图此刻可能已经不在屏上（行被回收），
    * 所以本字段是「生命周期」证据不是「画面」证据 —— 与 17 号行 gap= 配合才定得了性。
    */
   static probeShownLate(pm: image.PixelMap): void {
+    if (!ImageCache.takeProbeBudget()) {
+      return;
+    }
     try {
       if (pm.isReleased()) {
         ImageCache.lateReleased++;
@@ -1867,20 +1998,40 @@ export class ImageCache {
     }
   }
 
-  private readFile(path: string): ArrayBuffer | null {
-    let fd: number = -1;
+  /**
+   * 读缓存文件（s116fix 修④：整份字节的读取改**异步**）。
+   * 为什么改：旧写法 openSync/readSync/closeSync 是**同步** IO，跑在 ArkTS 主线程上。阅读器
+   * 快翻时每张页图至少同步读一次（loadSize 尺寸预探一次 + runLoad 再一次，这条代价在 loadSize
+   * 的注释里被明确接受过），同帧还叠着解码、反混淆与挂载探针 —— 这就是用户报的「图片在加载时
+   * 向下滑，发生严重卡顿掉帧」里属于 IO 的那一半。异步 fs 的原生实现走 libuv 工作线程，主线程
+   * 只收一次微任务回调（本仓已有异步先例：fs.listFile / fs.stat / fs.unlink，见 diskUsageAsync
+   * 与 trimToLimit，那条就是从同步版改成异步版治的同形卡顿）。
+   * 存在性判定**刻意仍是同步**的 pathExists：accessSync 只问一次元数据（微秒级、不搬数据），
+   * 换成 await fs.access 若哪天运行时不提供 Promise 版会被 catch 成「文件不存在」= 整个磁盘
+   * 缓存静默失效、每张图重下一遍。阻塞代价全在数据读取那一步，就只把那一步搬走。
+   * 语义与同步版逐条相同：不存在 / 长度 0 / 任一环节抛错 ⇒ null（按无缓存处理，绝不抛给取图
+   * 链路）；短读按实际读到的长度截断；句柄无论成败都关。
+   * ★API 形状（对着 SDK 的 @ohos.file.fs.d.ts 核过，别照抄旧同步版的写法）：`fs.File` 上**没有**
+   *   read/write/close 三个方法（interface File 只有 fd/path/name/getParent/lock/tryLock/unlock，
+   *   带 read/write/close 的是另一个类型 RandomAccessFile）。异步读写一律走模块级函数
+   *   `fs.read(fd, buf)` / `fs.write(fd, buf)` / `fs.close(fileOrFd)`；两参形式即「从当前指针读满
+   *   buffer.length 字节 / 写满整个 buffer」，与旧的 `fs.readSync(fd, buf)` / `fs.writeSync(fd, buf)`
+   *   完全同参，所以不传 ReadOptions/WriteOptions（传了反而多一处会被 ArkTS 挑对象字面量的地方）。
+   */
+  private async readFile(path: string): Promise<ArrayBuffer | null> {
+    let file: fs.File | null = null;
     try {
       if (!this.pathExists(path)) {
         return null;
       }
-      const size: number = fs.statSync(path).size;
+      const info: fs.Stat = await fs.stat(path);
+      const size: number = info.size;
       if (size <= 0) {
         return null;
       }
-      const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      fd = file.fd;
+      file = await fs.open(path, fs.OpenMode.READ_ONLY);
       const buf: ArrayBuffer = new ArrayBuffer(size);
-      const readLen: number = fs.readSync(fd, buf);
+      const readLen: number = await fs.read(file.fd, buf);
       if (readLen <= 0) {
         return null;
       }
@@ -1892,40 +2043,49 @@ export class ImageCache {
       Logger.ex('读取图片缓存失败', err as Object);
       return null;
     } finally {
-      if (fd >= 0) {
-        try {
-          fs.closeSync(fd);
-        } catch (err) {
+      if (file !== null) {
+        fs.close(file).catch((): void => {
           Logger.w('关闭图片文件失败');
-        }
+        });
       }
     }
   }
 
+  /**
+   * 落盘（s116fix 修④：改异步 + 火忘，签名仍是 void ⇒ 两处调用点一字未动）。
+   * 同 readFile 的理由：同步 writeSync 把几百 KB 的写压在调用它的那一帧上，而它恰好落在
+   * 「探针刚回来、这一张正要上屏」的时机（PROBE_ASYNC 档的 finishProbe），快翻时是每帧都有。
+   * 火忘可接受的依据：本方法的语义本来就是「本次不落盘也不影响展示」（目录缺失那条早退就是
+   * 同一语义），失败只影响下次命中。并发写同一枚键不会撕裂 —— 同键的取图整段被 pageInFlight
+   * 收成一条 leader（见 loadPage 的合流闸），不同键是不同的文件名。
+   * 目录闸门刻意保持同步（一次 accessSync 的元数据问询，理由同 readFile 里那条）。
+   */
   private writeFile(path: string, buf: ArrayBuffer): void {
-    let fd: number = -1;
-    try {
-      // 同根因的第四个出口：目录被系统回收后 openSync(CREATE) 必抛 13900002，
-      // 旧写法只记日志 ⇒ 从回收那刻起「旧图读得到、新图一律写不进」的静默降级。
-      // 先补目录再写；补不上仍按原语义「本次不落盘、不影响展示」。
-      if (!this.ensureCacheRoot()) {
-        // 日志文案带固定前缀：真机回传时这一行是「新图没落盘」的唯一证据
-        Logger.w('图片缓存目录缺失，本次未落盘：' + path);
-        return;
-      }
-      const file: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      fd = file.fd;
-      fs.writeSync(fd, buf);
-    } catch (err) {
+    this.writeFileAsync(path, buf).catch((err: Object): void => {
       // 磁盘写失败只影响下次命中，不影响本次展示
-      Logger.ex('写入图片缓存失败', err as Object);
+      Logger.ex('写入图片缓存失败', err);
+    });
+  }
+
+  /** 落盘的执行体（异常一律从 writeFile 的 catch 出口收，绝不上抛到取图链路）。 */
+  private async writeFileAsync(path: string, buf: ArrayBuffer): Promise<void> {
+    // 同根因的第四个出口：目录被系统回收后 open(CREATE) 必抛 13900002，
+    // 旧写法只记日志 ⇒ 从回收那刻起「旧图读得到、新图一律写不进」的静默降级。
+    // 先补目录再写；补不上仍按原语义「本次不落盘、不影响展示」。
+    if (!this.ensureCacheRoot()) {
+      // 日志文案带固定前缀：真机回传时这一行是「新图没落盘」的唯一证据
+      Logger.w('图片缓存目录缺失，本次未落盘：' + path);
+      return;
+    }
+    let file: fs.File | null = null;
+    try {
+      file = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      await fs.write(file.fd, buf);
     } finally {
-      if (fd >= 0) {
-        try {
-          fs.closeSync(fd);
-        } catch (err) {
+      if (file !== null) {
+        fs.close(file).catch((): void => {
           Logger.w('关闭图片文件失败');
-        }
+        });
       }
     }
   }
@@ -1951,6 +2111,12 @@ export class ImageCache {
    *    键最终进 sha256 定文件名（hashName），长度不影响磁盘侧，内存侧上限 MAX_PAGE_MEM=24 条。
    * ③ 不在这把键上做「同章各页去重」：哨兵 url 下整章 url 相同，靠 ext 天然分开 = 就是要分开，
    *    共用一把键会让第 2 页显示第 1 页的图（这是本次修复的另一半动机）。
+   * ④ s116fix 修① 起封面也走插件支路（loadCover）⇒ 插件源的封面键从**裸 url** 变成 `url|p|`
+   *    （intent 与 ext 都是空串，所以只有 `|p|` 这一段）。★已接受的代价：老版本存量的**插件封面**
+   *    磁盘缓存会整批失配、重下一遍（封面单张几十到几百 KB，量级远小于一章页图，且只发生一次）。
+   *    没有为封面单独保一条裸 url 键式，理由是那样一来「同一个直链既当过页图又当过封面」时两把键
+   *    会指向同一份磁盘文件却带着不同的反混淆结论，是个更难查的坑。内置图源（非插件）走 !isPlugin
+   *    那条支路，键式一字未变 ⇒ 存量缓存照旧命中。
    */
   private pageKey(isPlugin: boolean, url: string, intent: string, ext: string): string {
     if (!isPlugin) {

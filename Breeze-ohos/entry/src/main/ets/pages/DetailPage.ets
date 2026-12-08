@@ -50,6 +50,12 @@ const CHAPTER_PREVIEW: number = 20;
 struct DetailCover {
   @Prop @Watch('onUrlChanged') url: string = '';
   /**
+   * s116fix 修①：图源 id。以前 load(url) 传下去的 sourceId 是空串 ⇒ ImageCache 里 `isPlugin`
+   * 恒 false ⇒ **详情页封面也不走插件的 fetchImage**，只用宿主 HttpClient（不带图源要的风控/
+   * 来源头）⇒ 带防盗链的域就是「部分封面永远出不来」。空串仍按宿主直连（内置图源零变化）。
+   */
+  @Prop @Watch('onUrlChanged') sourceId: string = '';
+  /**
    * s30 第 7 条：共享元素转场 id。**默认空串 = 不参与转场**（SDK 原文：id 为空串则不施加共享转场），
    * 只有详情页头图那一处会传值；「相关推荐」那批不传 = 一页里同一本书的 id 至多两枚组件（列表页封面 +
    * 本页头图），不撞「一 id 两枚」上限。
@@ -96,7 +102,7 @@ struct DetailCover {
       return;
     }
     try {
-      const map: image.PixelMap = await ImageCache.getInstance().load(this.url);
+      const map: image.PixelMap = await ImageCache.getInstance().loadCover(this.url, this.sourceId);
       this.setShown(map);
     } catch (e) {
       this.setShown(undefined);
@@ -249,6 +255,13 @@ struct DetailPage {
    * 三个开关（chapters / chapterExpanded / chapterDesc）都在 applyChapterView() 里统一算。
    */
   @State chapterView: ChapterInfo[] = [];
+  /**
+   * s115fix 修③：章节列表这次**取失败**的一句人话（空串 = 没有要交代的失败）。
+   * 为什么单独一枚而复用 loadError：loadError 非空且 manga 为空时整页换成错误大屏（:751 那档），
+   * 而章节失败时详情正文是拿到的 —— 拿整页错误盖掉能看的正文是倒退。所以这一枚只驱动
+   * 「章节」区里的一行短句 + 就地重试，不参与整页错误态判定。
+   */
+  @State chapterError: string = '';
   /** 动作进行中标记（防连点重复提交） */
   @State busy: string = '';
 
@@ -302,6 +315,8 @@ struct DetailPage {
   async reload(): Promise<void> {
     this.loading = true;
     this.loadError = '';
+    // s115fix 修③：整页重载时一并清掉章节区那句旧错（否则上一轮的失败短句会挂在已经成功的列表旁边）。
+    this.chapterError = '';
     if (this.mangaId.length === 0 || this.sourceId.length === 0) {
       this.loadError = '缺少作品参数';
       this.loading = false;
@@ -315,10 +330,25 @@ struct DetailPage {
       this.loading = false;
       return;
     }
-    // 1. 详情主体（失败就是真失败 ⇒ 错误态）
+    // 1~2. 详情主体 + 增强信息 + 章节：**同批并发发起**（s115fix 修①）。
+    // 为什么必须先发起再 await：这三路对插件源打的是同一个 fnPath getComicDetail，
+    // 而适配器里那枚「在飞合流」表只在**同一微任务内**已登记时才合流（见
+    // PluginSourceAdapter.callDetail 的纪律 ①）。旧写法是 fetchDetail 先 await 完、
+    // 再并发 extras 与章节 ⇒ 首发那发合不上，首屏恒是「1 + 2」= 三发同名请求排在一个
+    // qjs worker 上跑（每发在 JM 插件内部还各吃 10 s 硬超时）⇒ 冷/热抖动 = 用户报的
+    // 「部分从搜索页点进去的书加载失败 / 点一次重试才好」。改成同批发起后 = 一发。
+    // 谁先发起谁定错误文案 ⇒ 这一句必须是 fetchDetail 排第一（上屏那句保持「加载详情失败…」，
+    // 与修复前逐字一致），extras / 章节那两路失败只进日志、不抢上屏文案。
+    const p0: Promise<MangaSummary | null> = src.fetchDetail(this.mangaId);
+    const p1: Promise<ComicExtras> = PluginDetail.extras(this.sourceId, this.mangaId);
+    const p2: Promise<ChapterInfo[]> = this.loadChapters(src);
+    const p3: Promise<ReadProgress | null> = MangaRepository.getInstance().getProgress(this.mangaId);
+    const p4: Promise<boolean> = MangaRepository.getInstance().isInBookshelf(this.mangaId);
+
+    // 详情主体（失败就是真失败 ⇒ 错误态）
     let m: MangaSummary | null = null;
     try {
-      m = await src.fetchDetail(this.mangaId);
+      m = await p0;
     } catch (e) {
       // s37 需求 2：原始串（含 stack-hook / bundle: / fn: / args:）只进日志，屏上给一句人话。
       const raw: string = errTextOf(e);
@@ -335,11 +365,7 @@ struct DetailPage {
     }
     this.manga = m;
 
-    // 2. 增强信息（统计/推荐）与章节：并行但互不阻塞，失败各自吞
-    const p1: Promise<ComicExtras> = PluginDetail.extras(this.sourceId, this.mangaId);
-    const p2: Promise<ChapterInfo[]> = this.loadChapters(src);
-    const p3: Promise<ReadProgress | null> = MangaRepository.getInstance().getProgress(this.mangaId);
-    const p4: Promise<boolean> = MangaRepository.getInstance().isInBookshelf(this.mangaId);
+    // 增强信息（统计/推荐）与章节：失败各自吞
     try {
       this.extras = await p1;
     } catch (e) {
@@ -349,9 +375,15 @@ struct DetailPage {
       this.chapters = await p2;
       this.applyChapterView();
     } catch (e) {
-      Logger.w('章节列表异常：' + (e as Error).message);
+      // s115fix 修③（治「章节列表为空但屏上什么都没写」）：旧写法只 Logger.w 就把列表清空了，
+      // 而章节卡整段由 hasChapters() 决定进不进组件树 ⇒ 空列表时用户看到的是一整块空白，
+      // 只能自己猜「是不是没章节」。改成留一句可重试的短句（不上错误大屏：详情主体已经拿到了，
+      // 整页报错反而会盖掉能看的正文）。文案与重试口径同 s37：原始串进日志，屏上一句人话。
+      const rawCh: string = errTextOf(e);
+      errLog('[Detail] fetchChapters', rawCh);
       this.chapters = [];
       this.chapterView = [];
+      this.chapterError = errBriefForScreen(rawCh, '章节列表加载失败，点按重试');
     }
     try {
       this.progress = await p3;
@@ -376,20 +408,67 @@ struct DetailPage {
   /** 章节：先问源，源空则回退本地缓存（离线也能翻开上次缓存的章）。 */
   private async loadChapters(src: MangaSource): Promise<ChapterInfo[]> {
     let list: ChapterInfo[] = [];
+    // s115fix 修③：把「源这次是取失败」与「源确实没章节」分开记 —— 旧写法两种都塌成空列表，
+    // 屏上零提示（用户报的「章节列表为空」就是这么来的：错被 Logger 吞了，页面只剩一块空白）。
+    let failRaw: string = '';
     try {
       list = await src.fetchChapters(this.mangaId);
     } catch (e) {
+      failRaw = errTextOf(e);
       Logger.w('fetchChapters：' + (e as Error).message);
     }
     if (list.length > 0) {
       MangaRepository.getInstance().saveChapters(this.mangaId, list).catch((_e: Object): void => {});
+      this.chapterError = '';
       return list;
     }
+    let local: ChapterInfo[] = [];
     try {
-      return await MangaRepository.getInstance().listChapters(this.mangaId);
+      local = await MangaRepository.getInstance().listChapters(this.mangaId);
     } catch (e) {
-      return [];
+      local = [];
     }
+    // 只有「源失败」且「本地也没缓存可兜」两件同时成立才上屏一句；
+    // 拿到本地缓存 = 用户看得见章节列表，就不必再拿一条错误去打断他。
+    this.chapterError = (local.length === 0 && failRaw.length > 0)
+      ? errBriefForScreen(failRaw, '章节列表加载失败，点按重试')
+      : '';
+    return local;
+  }
+
+  /**
+   * s115fix 修③：章节就地重试（只补章节这一路，不整页重载）。
+   * 为什么不复用 reload()：reload 会把 loading 置真 ⇒ 整页换成 LoadingView，把已经拿到的
+   * 封面/简介/统计一起闪掉；而这一路的失败面只有章节区，重试就该只补章节区。
+   * 复用 loadChapters = 与首屏同一条通路（含适配器里的 kickInit 自愈），不另写第二份取数逻辑。
+   */
+  private chapterRetrying: boolean = false;
+
+  private retryChapters(): void {
+    if (this.chapterRetrying) {
+      return;
+    }
+    const src: MangaSource | null = SourceManager.getInstance().get(this.sourceId);
+    if (src === null) {
+      this.toast('该图源已不可用，请换一个图源');
+      return;
+    }
+    this.chapterRetrying = true;
+    this.loadChapters(src)
+      .then((list: ChapterInfo[]): void => {
+        this.chapterRetrying = false;
+        this.chapters = list;
+        this.applyChapterView();
+        if (list.length === 0 && this.chapterError.length === 0) {
+          this.toast('该图源没有返回章节，可稍后再试');
+        }
+      })
+      .catch((e: Object): void => {
+        this.chapterRetrying = false;
+        this.chapters = [];
+        this.chapterView = [];
+        this.chapterError = errBriefForScreen(errTextOf(e), '章节列表加载失败，点按重试');
+      });
   }
 
   private loadCover(): void {
@@ -398,7 +477,8 @@ struct DetailPage {
       this.setCover(undefined);
       return;
     }
-    ImageCache.getInstance().load(m.coverUrl)
+    // s116fix 修①：这一发同样要带图源 id（理由见 DetailCover.sourceId 的注释）。
+    ImageCache.getInstance().loadCover(m.coverUrl, m.sourceId)
       .then((pm: image.PixelMap): void => {
         this.setCover(pm);
       })
@@ -767,6 +847,7 @@ struct DetailPage {
                 // s30 第 7 条：头图传 heroId（与书架 CoverCell 的 id 规则逐字符一致）
                 DetailCover({
                   url: this.manga !== null ? this.manga.coverUrl : '',
+                  sourceId: this.sourceId,
                   heroId: 'cover_' + this.sourceId + '_' + this.mangaId
                 })
               }
@@ -1024,6 +1105,40 @@ struct DetailPage {
               .borderWidth(0.5)
               .borderColor(Theme.strokeCard(this.isDark))
               .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
+            } else if (this.chapterError.length > 0) {
+              // s115fix 修③（治「章节列表为空、屏上什么都没写」）：这一档以前不存在 ——
+              // 章节卡整段由 hasChapters() 决定，取失败塌成空列表后这里就是零像素，
+              // 用户只能自己猜「这书没章节」还是「加载坏了」。现在给一句原因 + 一枚就地重试。
+              // ★ 只画一张卡、不画整页错误态：详情正文（封面/简介/统计）此刻是拿到的，
+              //   拿错误大屏盖掉它能看的部分是倒退（口径同 chapterError 的字段注释）。
+              this.SectionCard('章节')
+              Column() {
+                Text(this.chapterError)
+                  .fontSize(Type.bodyM)
+                  .fontColor(Theme.text2(this.isDark))
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+                Text(this.chapterRetrying ? '正在重试…' : '重试')
+                  .fontSize(Type.bodyM)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.brandOf(this.isDark))
+                  .padding({ top: 10, bottom: 2 })
+                  .onClick(() => {
+                    this.retryChapters();
+                  })
+              }
+              .width('100%')
+              .padding(Dim.pagePadding)
+              .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
+              .backgroundColor(Theme.cardColor(this.isDark))
+              .borderRadius(Rad.card)
+              // 卡片外壳四件套：与上面章节卡/简介卡逐字同规格（材质与描边投影互斥 ⇒ 不走 systemMaterial）。
+              .borderWidth(0.5)
+              .borderColor(Theme.strokeCard(this.isDark))
+              .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
+              .alignItems(HorizontalAlign.Center)
             }
 
             // ---- 相关推荐（插件 recommend，没有就整段不显示）----
@@ -1034,7 +1149,8 @@ struct DetailPage {
                   ForEach(this.extras.recommend, (r: MangaSummary, index: number) => {
                     Column() {
                       Column() {
-                        DetailCover({ url: r.coverUrl })
+                        // ★不传 heroId：一页内同 id 超两枚 = 撞 SDK 上限（纪律见 DetailCover.heroId）
+                        DetailCover({ url: r.coverUrl, sourceId: r.sourceId })
                       }
                       .width(96)
                       .height(128)

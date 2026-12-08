@@ -17,6 +17,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { Theme, Dim } from '../common/Theme';
 import { Anim } from '../common/Anim';
 import { LoadingView, EmptyView, ErrorView } from '../common/StateViews';
+import { CoverImage } from '../common/CoverImage';
 import { MangaRepository } from '../../data/db/MangaRepository';
 import { MangaSummary, ReadProgress } from '../../data/model/Models';
 import { ReaderParams } from '../reader/ReaderParams';
@@ -116,13 +117,16 @@ export struct HomePage {
   @Builder
   BookCard(item: MangaSummary, subtitle: string) {
     Column() {
-      Image(item.coverUrl.length > 0 ? item.coverUrl : $r('app.media.ic_app'))
-        .width(96)
-        .height(128)
-        .objectFit(ImageFit.Cover)
-        .borderRadius(Dim.coverRadius)
-        .backgroundColor(Theme.coverColor(this.isDark))
-        .draggable(false)
+      // s116fix 修①：原先这里是裸 `Image(item.coverUrl)` —— 由 Image 组件自己发请求，
+      // 既不带插件源要的风控头（Cookie/Referer/UA 由插件在 fetchImage 里自己拼），也不落
+      // 受控缓存 ⇒ 带防盗链的域就会「部分封面永远出不来」。改走 CoverImage（同 DiscoverPage）。
+      CoverImage({
+        coverUrl: item.coverUrl,
+        sourceId: item.sourceId,
+        w: 96,
+        h: 128,
+        radius: Dim.coverRadius
+      })
 
       Text(item.title)
         .fontSize(12)

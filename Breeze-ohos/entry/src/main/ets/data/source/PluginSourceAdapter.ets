@@ -147,6 +147,141 @@ export class PluginSourceAdapter implements MangaSource {
   private chapterOutKey: Map<string, string> = new Map<string, string>();
 
   /**
+   * s115fix 修①（治「搜索页点进去的作品加载失败」+「进详情要手点一次重试才好」）：
+   * 同作品 getComicDetail 的**在飞合流**表（comicId → 那一次调用的 Promise）。
+   * 为什么要它：进详情页原本对**同一个插件**发三次同名 getComicDetail
+   * （fetchDetail / PluginDetail.extras / fetchChapters 三个 fnPath 同名），而引擎侧
+   * 一个 bundle 只有一个 qjs worker（JS 侧串行，见 breeze_qjs_ohos/src/engine.rs 的 DRIVER
+   * 与 vendored playground 的 Channel 模型）⇒ 首屏这三发是排队跑的，每发各自还要在
+   * 插件内部吃 10 s 硬超时（JM 0.1.1 的 axios timeout:1e4 实测），再叠上搜索页刚跑完、
+   * 插件端点池与 jwt 都还热的这一段 ⇒ 冷/热之间抖动，表现就是「部分书第一次点进去加载失败，
+   * 点一次重试就好了」。合流后首屏**只发一发**，三份数据同源取用。
+   * 三条纪律：
+   *  ① 只合**在飞**的那一次，落地即从表里摘掉（见 finally）⇒ 没有缓存，不存在「重试拿到旧数据」，
+   *     也不做负缓存（失败的那一次同样立刻摘掉）；
+   *  ② 搭车方失败时**不转嫁**那一发的错误，自己再打一次（见 catch）⇒ 首屏三处只要有一处成功，
+   *     就不该让用户同时丢掉详情与章节（这是相对"简单 await 共享 Promise"多写的一段，别删）；
+   *  ③ 表按适配器实例（= 每插件一实例）键控，键只有 comicId ⇒ 跨插件天然不串。
+   */
+  private detailInflight: Map<string, Promise<ESObject>> = new Map<string, Promise<ESObject>>();
+
+  /** 合流表容量粗限（与 chapterComic / chapterOutKey 同一风格；超限整表清空，只影响命中率不影响正确性）。 */
+  private static readonly DETAIL_INFLIGHT_MAX: number = 32;
+
+  /**
+   * s116fix 修②（治「有书始终显示加载失败、点重试依旧失败，退出上一页再点进来才正常」+
+   * 「点阅读部分书始终加载失败，也要退出重进才好」）：详情这一发**抛错**时的自愈
+   * = 补跑一次插件 init ⇒ 原地重试一次。
+   * 为什么修② 那一套（空列表 ⇒ kick）盖不住这一条：那一套的触发条件是「插件回了 200 但
+   * eps 缺位」，而用户报的是**报错**那一侧 —— 会话内鉴权态坏了（jwt 缺失 / init 曾经失败）
+   * 时插件回的是异常，fetchChapters 那两轮外壳根本进不去，ErrorView 的「重试」只是把同样
+   * 坏的会话态再打一遍 ⇒ 怎么点都失败。用户说的「退出上一页重新点进才正常」，实际发生的
+   * 事是那段时间里 init 被别的入口补跑了一次（把鉴权态救回来了）。本方法就是把这一动作
+   * 自动化，而且只做一次：kick 有节流，重试只有原地一轮，不做二次重试。
+   * ★覆盖范围：详情页的详情主体 / 增强信息 / 章节列表，与阅读器首开的 fetchChapters ——
+   *   四处都经 callDetail，所以自愈只写在这一处（写在页面侧会漏掉阅读器那一头）。
+   * 与修① 的合流表不冲突：这一圈套在合流表**之外**，搭车方失败后自取的那一发同样被罩住；
+   *   真正补跑 init 的那一次由节流令牌决定，同一段时间内全场至多一枚。
+   */
+  private async callDetail(action: string, comicId: string): Promise<ESObject> {
+    try {
+      return await this.callDetailOnce(action, comicId);
+    } catch (e) {
+      if (!this.detailKickAllowed()) {
+        throw e as Error;
+      }
+      this.lastDetailKickAt = Date.now();
+      Logger.w('详情取数失败，补跑插件 init 后原地重试一次：' + errText(e as Object));
+      await PluginInit.kickInit(this.uuid);
+      return await this.callDetailOnce(action, comicId);
+    }
+  }
+
+  /**
+   * s116fix 修② 的节流：上一次「详情报错 → 补跑 init」的时刻（0 = 本进程没有过）。
+   * 取值口径与章节那侧同一套推导：明显小于插件侧 30 min 的 jwt TTL（踢一次就够把状态救回来），
+   * 又明显大于用户「退出去再点进来」的手速（不至于每次进页都真跑一次插件 init
+   * = 拿用户的凭据端点空转）。比章节的 60 s 长，是因为报错这一侧更贵（kick + 整发重打）。
+   */
+  private lastDetailKickAt: number = 0;
+
+  /** 详情报错自愈的最小间隔（毫秒）。 */
+  private static readonly DETAIL_KICK_GAP_MS: number = 90000;
+
+  /** 节流判定（与 chapterKickAllowed 同一形状：闸门与阈值写在一处，置位由调用方做）。 */
+  private detailKickAllowed(): boolean {
+    const now: number = Date.now();
+    if (now - this.lastDetailKickAt < PluginSourceAdapter.DETAIL_KICK_GAP_MS) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * s115fix 修①：一次 getComicDetail 的**唯一出口**（详情主体 / 详情增强 / 章节列表三处共用）。
+   * 错误文案归属：谁最先起这一发，错误就带谁的 action（详情页 reload 里 fetchDetail 先起 ⇒
+   * 上屏那句恒为「加载详情失败（getComicDetail）：…」，另两路只进日志）；
+   * 阅读器单独调 fetchChapters 时没有竞争者 ⇒ 那句仍是「加载章节失败」，诊断口径不变。
+   */
+  private async callDetailOnce(action: string, comicId: string): Promise<ESObject> {
+    const pending: Promise<ESObject> | undefined = this.detailInflight.get(comicId);
+    if (pending !== undefined) {
+      try {
+        return await pending;
+      } catch (e) {
+        // 纪律 ②：那一发栽了，本路自己再打一次（各打各的），不把别人的失败当自己的结论。
+        Logger.w('详情共享请求失败，本路自取一次：' + errText(e as Object));
+      }
+    }
+    const a: ComicIdArg = new ComicIdArg();
+    a.comicId = comicId;
+    const p: Promise<ESObject> = this.call(action, 'getComicDetail', a);
+    if (this.detailInflight.size >= PluginSourceAdapter.DETAIL_INFLIGHT_MAX) {
+      this.detailInflight.clear();
+    }
+    // 登记必须紧挨着 call 的返回（同一微任务内）：晚一帧就有第二发抢先打到插件上的窗口。
+    this.detailInflight.set(comicId, p);
+    try {
+      return await p;
+    } finally {
+      // 只摘自己登记的那一发：搭车方不会把别人的条目误删（compare-then-delete）。
+      if (this.detailInflight.get(comicId) === p) {
+        this.detailInflight.delete(comicId);
+      }
+    }
+  }
+
+  /**
+   * s115fix 修①的对外口：给 PluginDetail.extras 用（它读的是**未摊平**的原始回包）。
+   * 与 fetchDetail / fetchChapters 走同一枚合流表 ⇒ 详情页一次进页 = 一次 getComicDetail。
+   */
+  async detailRaw(action: string, comicId: string): Promise<ESObject> {
+    return this.callDetail(action, comicId);
+  }
+
+  /**
+   * s115fix 修②的节流：上一次「章节列表空 → 补跑 init」的时刻（0 = 本进程没有过）。
+   * 为什么页表那侧（s50 修②）不需要节流而这里需要：页表为空**永远**是异常，而 eps 为空
+   * 可能是这本书本来就没有章节（插件返回一本正常的无章节作品）⇒ 不加闸门的话，每次进
+   * 详情/阅读器都会真跑一次插件 init（对 JM 就是一发真登录请求）= 拿用户的凭据端点空转。
+   * 60 s 的取值口径 = 明显小于插件侧 30 min 的 jwt TTL（补一次就够把状态救回来），
+   * 又明显大于用户「退出去再点进来」的手速（那一次不会白跑第二遍）。
+   */
+  private lastListKickAt: number = 0;
+
+  /** 节流判定 + 常量出口（同 ReaderView 的 RETRY_MIN_GAP_MS 风格：闸门与阈值写在一处）。 */
+  private chapterKickAllowed(): boolean {
+    const now: number = Date.now();
+    if (now - this.lastListKickAt < PluginSourceAdapter.LIST_KICK_GAP_MS) {
+      return false;
+    }
+    return true;
+  }
+
+  /** 章节列表自愈的最小间隔（毫秒）。 */
+  private static readonly LIST_KICK_GAP_MS: number = 60000;
+
+  /**
    * s17 第 5 条诊断计数（进程累计，与 ImageCache 那批计数同样口径，没有复位路径）：
    * extMissing = 地址是取图哨兵而手里没有 extern（= 页表 ext 没能传到取图点，链路断在中间）；
    * extBad = 页表带了 extern 但 JSON.parse 不动；lastExtErr 只记形态不记内容。
@@ -465,9 +600,8 @@ export class PluginSourceAdapter implements MangaSource {
 
   /** 详情：getComicDetail → data.normal.comicInfo（raw 兜底取 data.raw，照抄 mirror）；确认不存在返回 null。 */
   async fetchDetail(id: string): Promise<MangaSummary | null> {
-    const a: ComicIdArg = new ComicIdArg();
-    a.comicId = id;
-    const o: ESObject = await this.call('加载详情失败', 'getComicDetail', a);
+    // s115fix 修①：出口换成 callDetail（与详情增强 / 章节列表合流，一次进页只发一发 getComicDetail）。
+    const o: ESObject = await this.callDetail('加载详情失败', id);
     const data: ESObject = jobj(o, 'data');
     const normal: ESObject = jobj(data, 'normal');
     if (jisEmpty(normal)) {
@@ -494,11 +628,45 @@ export class PluginSourceAdapter implements MangaSource {
     }
   }
 
-  /** 章节列表：统一走 detail.eps（JM getChapter 无 chapters 列表 = 实测）；标题直接用 eps.name。 */
+  /**
+   * 章节列表：统一走 detail.eps（JM getChapter 无 chapters 列表 = 实测）；标题直接用 eps.name。
+   * s115fix 修②（治「点进去章节列表为空、退出重进才恢复」）：eps 取空时补跑一次 init 再重取**一次**，
+   * 与 s50 修② 给 fetchPages 空页表配的自愈同一形状、同一纪律（每轮至多一次、不做二次重试）。
+   * 依据同源：JM 一类插件的 eps 与页表出自同一条鉴权链（jwt 只由 /login 回包写入、30 min TTL），
+   * 登录态缺失时它回的是 HTTP 200 + eps 缺位，插件自己不抛错 ⇒ 宿主只看到干净的空列表；
+   * 真机「杀掉重开自己就好」= 重进时 init 重跑把 jwt 补回来了。补跑 init = 端点池走缓存（快路径）
+   * + 登录重发，所以这一轮的代价只在"确实坏了"的时候才付。
+   */
   async fetchChapters(mangaId: string): Promise<ChapterInfo[]> {
-    const a: ComicIdArg = new ComicIdArg();
-    a.comicId = mangaId;
-    const o: ESObject = await this.call('加载章节失败', 'getComicDetail', a);
+    let out: ChapterInfo[] = [];
+    let kicked: boolean = false;
+    for (let round = 0; round < 2; round++) {
+      out = await this.fetchChaptersOnce(mangaId);
+      if (out.length > 0 || kicked || !this.chapterKickAllowed()) {
+        break;
+      }
+      kicked = true;
+      this.lastListKickAt = Date.now();
+      JmRaceDiag.noteChapterKick();
+      await PluginInit.kickInit(this.uuid);
+    }
+    if (out.length > 0 && kicked) {
+      // 与页表那侧同口径：kick= 只证明触发自愈，kickOk= 才证明自愈有效（两数联立才不把
+      // 「试了但没用」读成「修好了」）。24 号行的 kick/kickOk 因此同时覆盖列表与页表两条通路。
+      JmRaceDiag.noteChapterKickOk();
+    }
+    this.rememberManga(mangaId);
+    this.rememberChapter(mangaId, out);
+    // s49 取证（纯观测）：覆盖式记最近一次章节列表的枚数与首枚 id/title。
+    // 用途 = 与页表为空那次联立判「假单章」（eps=1 且首章 id 等于作品 id ⇒ 插件伪造，见 24 号行 ch 段）。
+    JmRaceDiag.noteChapters(this.uuid, mangaId, out.length,
+      out.length > 0 ? out[0].id : '', out.length > 0 ? out[0].title : '');
+    return out;
+  }
+
+  /** 章节列表的单次取数与映射（s115fix 修② 把原 fetchChapters 主体原样搬进来，一字未改，只多了返回值）。 */
+  private async fetchChaptersOnce(mangaId: string): Promise<ChapterInfo[]> {
+    const o: ESObject = await this.callDetail('加载章节失败', mangaId);
     const normal: ESObject = jobj(jobj(o, 'data'), 'normal');
     const eps: ESObject[] = jarr(normal, 'eps');
     const out: ChapterInfo[] = [];
@@ -534,12 +702,9 @@ export class PluginSourceAdapter implements MangaSource {
       };
       out.push(c);
     }
-    this.rememberManga(mangaId);
-    this.rememberChapter(mangaId, out);
-    // s49 取证（纯观测）：覆盖式记最近一次章节列表的枚数与首枚 id/title。
-    // 用途 = 与页表为空那次联立判「假单章」（eps=1 且首章 id 等于作品 id ⇒ 插件伪造，见 24 号行 ch 段）。
-    JmRaceDiag.noteChapters(this.uuid, mangaId, out.length,
-      out.length > 0 ? out[0].id : '', out.length > 0 ? out[0].title : '');
+    // 记账与取证（rememberManga / rememberChapter / noteChapters）已上移到 fetchChapters 外层，
+    // 这样自愈两轮只按「最终结果」记一次 —— 否则第一轮的空列表会把 chEps 记成 0 再被第二轮覆盖，
+    // 24 号行读到的就是中间态而不是用户屏幕上那份。
     return out;
   }
 
