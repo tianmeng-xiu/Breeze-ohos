@@ -9,7 +9,8 @@
  */
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
 import { BreezeBottomTab, TabMeta } from '../view/common/BreezeBottomTab';
-import { Theme, Dim } from '../view/common/Theme';
+import { Theme, Dim, AppKeys } from '../view/common/Theme';
+import { TabAutoHide } from '../view/common/TabAutoHide';
 import { SurfaceMaterial } from '../view/common/Material';
 import { Anim } from '../view/common/Anim';
 import {
@@ -225,10 +226,18 @@ struct Index {
   /** 当前页签下标（与 BreezeBottomTab.TabMeta.titles 同序）：s14 第 2 条起三签 = 0 书架 / 1 发现 / 2 更多
    *   （旧序 0 书架 / 1 发现 / 2 云收藏 / 3 更多 作废；云收藏改走 router 页 pages/CloudSyncPage）。
    *   初值 0 = 书架，与三签口径一致，不改。 */
-  @State currentIndex: number = 0;
+  @State @Watch('onCurrentTabChanged') currentIndex: number = 0;
   @StorageProp('isDark') isDark: boolean = false;
   /** C5/C6-①：内容页滚动进度（0–1），由三个内容页写入，驱动顶栏透明↔实底 */
   @StorageProp('topBarProgress') topBarProgress: number = 0;
+  /**
+   * s126 缺陷①（用户 m00870）：书架管理态中（唯一写入方 = view/bookshelf/BookshelfPage.ets）。
+   * ★s127 起本开关**只驱动 forceSolid**：flatBackground 已改成恒 true（一级页实底档本就该与页面
+   * 底色同源 = 用户 m00271 批次回传的新缺陷②），所以这里剩下的职责是「管理态期间不许上玻璃材质」——
+   * 未滚动档的 THIN 磨砂透出的是窗口底/状态栏区域，与顶栏正下方那条不透明自绘操作条不同源
+   * ⇒ 管理态下仍要钉死实底，否则「上下都比它本身更白，脱节」会以另一副样子回来。
+   */
+  @StorageProp('shelfManaging') shelfManaging: boolean = false;
 
   /** S2 诊断面板状态（真机无 hilog：一张截图 = 全部验收证据）。 */
   @State diagLines: DiagLine[] = [];
@@ -1378,6 +1387,42 @@ struct Index {
       .opacity(0);
   }
 
+  /**
+   * s126 缺陷②（用户 m00870「打开管理页面后，两侧侧滑返回应退出管理页面，而不是直接退出应用」）。
+   * ★为什么钩子只能长在这里：三个一级页（书架/发现/更多）是 TabContent 子组件，
+   * 结构上没有 onBackPress 入口（该回调只有 @Entry 页与 router 页有，见 ReaderPage.ets:294 同型写法），
+   * 而侧滑/返回键在书架这一签上原本直接落到「根页出栈」= 退出应用。
+   * 口径：**只在「当前在书架签 + 书架正在管理态」时接管**并转发退出信号，返回 true = 自处理、
+   * 框架不再默认出页；其余任何情形照原样返回 false ⇒ 返回键/侧滑的既有行为逐字节不变
+   * （诊断面板、其它页签、非管理态一律不受影响）。
+   */
+  onBackPress(): boolean {
+    if (this.currentIndex === TabAutoHide.IDX_SHELF && this.shelfManaging) {
+      this.requestShelfManageExit();
+      return true;
+    }
+    return false;
+  }
+
+  /** s126 缺陷②：把「请书架退出管理态」发出去（自增信号，理由见 BookshelfPage 那侧的注释）。 */
+  private requestShelfManageExit(): void {
+    const cur: number = AppStorage.get<number>(AppKeys.shelfManageExitReq) ?? 0;
+    AppStorage.setOrCreate<number>(AppKeys.shelfManageExitReq, cur + 1);
+  }
+
+  /**
+   * s126 缺陷②收尾：离开书架签就把管理态收掉。书架是 TabContent 子组件，**切签不会销毁它**，
+   * 不收就会留下「管理条看不见但状态还在、选中集还挂着」的脏态（回来时莫名其妙仍在管理态）。
+   * ★挂在这里（@Watch）而不是 BreezeBottomTab 的 onChange：onChange 只在**点页签**时触发，
+   * 手势左右滑切页走的是 onChanged → 只同步 currentIndex（BreezeBottomTab.ets:466-473），
+   * 挂 onChange 会漏掉手势这条路径；@Watch 对两条路径与 jumpTo 一律生效。
+   */
+  private onCurrentTabChanged(): void {
+    if (this.currentIndex !== TabAutoHide.IDX_SHELF && this.shelfManaging) {
+      this.requestShelfManageExit();
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomStart }) {
       // ---- 正常页面（诊断面板绝不再压在顶部：用户真机反馈顶部与状态栏冲突、按钮点不到）
@@ -1389,6 +1434,17 @@ struct Index {
           // 需求 1（用户 m05810）：发现页那条搜索栏收进顶栏右上角，缩成一个图标。
           // 三个一级页都放（搜索本就是全局能力），点谁都是同一个搜索页。
           showSearch: true,
+          // s127 缺陷②（用户 m00271 批次回传「未打开管理界面、书架本身向下滑时，页面上方和书架
+          // 本身颜色不一样」）：**flatBackground 恒 true**。根因不在管理态 —— 一级页顶栏的实底档
+          // 默认取 cardColor（浅色档是纯白），而三个一级页的根容器全是 Theme.background（浅色档
+          // 是浅灰）⇒ 滚动过 80vp 斜坡后顶栏切实底 = 一条纯白带压在灰底页面上 = 用户说的
+          // 「上方和书架本身颜色不一样」。全站路由页早就按 s11 裁定统一 flatBackground: true，
+          // 三个一级页所在的路由根页是**唯一漏传的一枚**（本轮实测：13 个调用点里只有这里不传）。
+          // 顺带让 s126 那条管理态口径不再靠条件：三段（顶栏 / 管理操作条 / 网格）恒同一个令牌。
+          flatBackground: true,
+          // s126 缺陷①：管理态期间再钉一层「不许上玻璃材质」（未滚动时磨砂透底会透出网格内容，
+          // 与下面那条不透明操作条仍不同源）。传合取 = 别的页签上万一残留 true 也不会误伤。
+          forceSolid: this.shelfManaging && this.currentIndex === TabAutoHide.IDX_SHELF,
           // C5：顶栏随内容页滚动响应（0=透明 1=实底），由各页写入 AppStorage 'topBarProgress'
           scrollProgress: this.topBarProgress,
           onBack: () => {},
@@ -1406,7 +1462,9 @@ struct Index {
               this.currentIndex = index;
             }, Anim.topBarFade, Anim.curveEaseOut());
             // C6-①：换页签时顶栏进度归零（否则从滚动过的页切到无滚动页会停在实底态）
-            AppStorage.setOrCreate<number>('topBarProgress', 0);
+            // s125 P08：改走 Anim.resetTopBar() —— 那里面还记着「上一次真正写出去的值」，
+            // 在这里绕过它直接写 AppStorage 会让那个判等基准和实际值脱节（详见 Anim.reportTopBar）。
+            Anim.resetTopBar();
           }
         })
           .layoutWeight(1)

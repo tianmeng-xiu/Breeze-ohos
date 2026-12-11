@@ -215,6 +215,31 @@ function indexIconOf(uuid: string): string {
  * 上限 128：现役索引 24 条，留五倍余量；到顶就不再记（宁可多试也不能无界增长）。
  * 想撤：ICON_FAIL_MEM_MAX 置 0 即整档关掉（回到每次渲染都重试）。
  */
+/**
+ * s125 性能 P14：图片缓存「补跑 init」的进程内闸门（true = 已跑过一次，不管成败）。
+ * 旧写法是每枚 PluginIcon 的 load() 各 `await ImageCache.getInstance().init(...)` 一次：
+ * init 本身幂等（ImageCache.ets:441-456 有 ready + initPromise 双闸门），所以**不是**重复建目录，
+ * 代价在别处 —— 商店 24 张 + 已装 N 张卡片 = 每次渲染刷出几十次 getContext(this) 与几十次
+ * await 微任务往返，全排在同一帧里，而它们要换到的东西第一张就已经换到了。
+ * ★ 为什么「失败也算跑过」：init 失败意味着缓存目录建不起来，这时每张图标都必然走
+ *   catch → 占位图；每张再各撞一次同一个必然失败的 await，只是把失败重复 N 遍。
+ *   跨进程仍会重试（下次进这一页 = 新进程 = 新机会），与 iconDeadUrls 同一套「进程内一档」口径。
+ */
+let iconCacheReady: boolean = false;
+
+/** 取图前确保图片缓存就绪（幂等 + 进程内只跑一次；失败只记一次日志，不弹错）。 */
+async function ensureIconCacheReady(ctx: common.UIAbilityContext): Promise<void> {
+  if (iconCacheReady) {
+    return;
+  }
+  iconCacheReady = true;
+  try {
+    await ImageCache.getInstance().init(ctx);
+  } catch (e) {
+    Logger.w('[PluginManager] 补跑 ImageCache.init 失败（继续取图，失败则用占位）');
+  }
+}
+
 const ICON_FAIL_MEM_MAX: number = 128;
 const iconDeadUrls: Map<string, number> = new Map<string, number>();
 
@@ -536,11 +561,9 @@ struct PluginIcon {
     // 而 init 没跑完时 loadPage 直接抛「图片缓存尚未初始化」⇒ 首帧图标会常年停在应用图标且不再回填。
     // 同因先例 = pages/SettingPage.ets:124 与 view/mine/MinePage.ets:137 的「先补跑 init 再统计」，
     // 这里同一口径：补跑一次（幂等，已就绪就立刻 resolve），失败也不弹错、让下面的 catch 走占位图。
-    try {
-      await ImageCache.getInstance().init(getContext(this) as common.UIAbilityContext);
-    } catch (e) {
-      Logger.w('[PluginManager] 补跑 ImageCache.init 失败（继续取图，失败则用占位）');
-    }
+    // s14 第 4 条 R1 的口径不变（补跑一次、失败不弹错、下面 catch 走占位），
+    // s125 P14 只把「每枚各跑一次」收成「每进程跑一次」，见 ensureIconCacheReady。
+    await ensureIconCacheReady(getContext(this) as common.UIAbilityContext);
     let lastTag: string = '';
     try {
       // PixelMap 由 ImageCache 持有，调用方不得 release（同 MangaGridCard 口径）

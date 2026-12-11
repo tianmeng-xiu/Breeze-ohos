@@ -1,12 +1,17 @@
 /**
  * 职责：搜索结果大图栅格的封面卡（T9 需求 3）—— 封面走 ImageCache（PixelMap 由缓存持有，
  *      调用方不 release），空地址/加载失败给占位色块不留白洞；标题两行 + 图源小字。
+ * s124 需求 2（用户 m00271「无法获取到封面的书籍能否采用对应源的默认封面代替白屏」）：
+ *  原来 @State failed 记了却没在 build 里用 ⇒ 取不到封面就是一块 Theme.fillColor 的灰底（=「白屏」）。
+ *  现在三态分清：**没到货** = 灰占位（不闪色块）；**确认取不到**（地址空 或 拉图失败）= 铺该图源的
+ *  默认封面 SourceCover（按源稳定配色 + 书页图形 + 源名），一眼看出「这本书的源没给封面」而不是页面坏了。
  * 依赖：data/image/ImageCache、view/common/Theme；@kit.ImageKit。
  * 说明：单独成组件是因为每张卡要各自异步取图（@State pm），页面层只管布局与点击。
  */
 import { image } from '@kit.ImageKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Theme, Type, Rad } from './Theme';
+import { SourceCover } from './SourceCover';
 import { ImageCache } from '../../data/image/ImageCache';
 import { TextConvert } from '../../util/TextConvert';
 
@@ -105,7 +110,7 @@ export struct MangaGridCard {
 
   build() {
     Column() {
-      // 封面：竖版漫画比例 0.7（宽/高）。解码中 = 占位色块；失败也回到占位块（不留白洞）
+      // 封面：竖版漫画比例 0.7（宽/高）。三态：真图 / 取不到 ⇒ 图源默认封面 / 还没到货 ⇒ 占位色块
       Stack({ alignContent: Alignment.Center }) {
         if (this.pm !== undefined) {
           Image(this.pm)
@@ -113,6 +118,14 @@ export struct MangaGridCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .draggable(false)
+        } else if (this.failed) {
+          // s124 需求 2：这一支以前不存在（failed 只记不渲染）⇒ 用户看到的是白屏
+          SourceCover({
+            sourceId: this.sourceId,
+            sourceName: this.sourceName,
+            radius: Rad.sm,
+            glyphSize: 28
+          })
         }
       }
       .width('100%')

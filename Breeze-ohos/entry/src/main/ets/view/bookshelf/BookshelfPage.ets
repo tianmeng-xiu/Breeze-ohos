@@ -4,9 +4,17 @@
  * 第 3 条（冷启动首屏不再要点重试）：数据层初始化在 data/DataBootstrap.ets 的 initDataLayer，而 EntryAbility 不 await 它
  *      ⇒ 首屏常跑在 DbHelper.init 前面，旧写法直接查库必抛「数据库尚未初始化」⇒ 出错误态，要人手点一次重试才出内容。
  *      现在 reload() 先 await repo.init(ctx)（幂等，见 data/db/DbHelper.ets:108）失败再退避重试；空态只在查询成功之后才出现。
+ * s124 需求 1（用户 m00271「根据官方设计规范，为书架设置批量管理的功能」）：
+ *      长按封面不再直接弹「移出这一本」，而是**进入管理态并选中该项**（官方多选入口 = 长按进入编辑态，
+ *      见 HarmonyOS 应用设计规范「列表/网格的批量操作」：长按进入 → 点选增减 → 底部/顶部操作条执行 → 完成退出）。
+ *      管理态下：顶栏下方常驻一条操作条（已选 N 项 / 全选 / 移出书架 / 退出管理），封面左上角出选中徽标，
+ *      点封面改为切换选中（不再跳详情），破坏性动作前保留确认框并沿用「图源已卸」的分支文案。
+ *      ★ 操作条做在**页面内顶部**而不是悬浮底部：一级页底部 16..72vp 是悬浮 Tab 胶囊的地盘
+ *      （见下方 r6 那段真机取证），在那里再叠一条悬浮操作条必然与胶囊打架。
  * 新七条第 5 条（删了插件之后，书架里的书删不掉）：本页原本只有「点封面进详情」和空态「去发现」两个触点，
  *      而移出书架的唯一 UI 出口在 pages/DetailPage.ets:384 —— 进详情页要先拿到图源数据，插件已卸 ⇒ 进不去 ⇒ 删不掉（死锁）。
  *      现在长按封面即可「移出书架」：路径上只调 MangaRepository.removeFromBookshelf(id)（data/db/MangaRepository.ets:105，
+ *      ★s124 需求 1 起这条单删链由管理态接管，本页改调 removeManyFromBookshelf（批量档）；
  *      只删本地 bookshelf 表的一行），不碰图源、不联网 ⇒ 「源还在但不想要」与「源已删的孤儿条目」两种情形同一入口都能删。
  * 对应 Flutter：lib/page/bookshelf/view/bookshelf_page.dart + widgets/folder_shelf_page.dart
  *              + widgets/comic_simplify_entry_grid.dart（childAspectRatio 0.75、间距 15、3 列）。
@@ -15,10 +23,11 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { Theme, Dim, Type, Gap, Rad } from '../common/Theme';
+import { Theme, Dim, Type, Gap, Rad, AppKeys } from '../common/Theme';
 import { Anim } from '../common/Anim';
 import { TabAutoHide } from '../common/TabAutoHide';
 import { LoadingView, EmptyView, ErrorView } from '../common/StateViews';
+import { SourceCover } from '../common/SourceCover';
 import { MangaRepository } from '../../data/db/MangaRepository';
 import { MangaSummary, ReadProgress } from '../../data/model/Models';
 import { DetailParams } from '../detail/DetailParams';
@@ -95,6 +104,44 @@ export struct BookshelfPage {
   @State loadedOnce: boolean = false;
   /** 新七条第 5 条：删除在飞的闸门，防连点长按重复下发同一条 delete。 */
   private removing: boolean = false;
+  /**
+   * s124 需求 1：管理态（批量多选）。true = 点封面切换选中、操作条常驻、封面出选中徽标。
+   * 三条自动退出：退出管理按钮 / 一次批量移出成功 / reload 后发现选中的书一本都不在了。
+   */
+  @State editing: boolean = false;
+  /**
+   * 选中集，元素 = 与 ForEach 键同规则的 'sourceId_id'（不同源的漫画 id 会撞号，见 s30 第 7 条）。
+   * ★为什么是 @State 数组而不是 private Set：@Builder 里的节点级依赖只记「求值这段表达式时读到的
+   *   状态变量」，普通 Set 变了 UI 不刷新（同 cvtRev / CommentPage.ets:297 那两条实测结论）。
+   *   @State 数组在调用 push/splice 后触发依赖它的节点重算（ArkUI V1 观测数组的变更方法），
+   *   代价是一次点选会重算全部 GridItem 的 build —— 管理态是低频操作，换来的是零刷新风险。
+   */
+  @State selIds: string[] = [];
+  /**
+   * s126 缺陷②（用户 m00870「打开管理页面后，两侧侧滑返回应是退出管理页面，而不是直接退出应用」）：
+   * 系统返回 / 侧滑手势的回调**只长在 @Entry 页上**（pages/Index.ets 的 onBackPress），
+   * TabContent 子组件没有这个入口 ⇒ 只能由宿主把「请你退出」当信号发回来。
+   * 判据走自增数（不是布尔）：两次返回之间没有复位窗口，布尔会在第二次静默失效。
+   * 与本页 shelfRevision / ReaderView 的 readerRetryKey 是同一套路（@StorageProp + @Watch 信号）。
+   */
+  @StorageProp('shelfManageExitReq') @Watch('onManageExitRequest') manageExitReq: number = 0;
+
+  /** s126 缺陷②：宿主 Index 判定「当前在书架 + 正在管理态」后递增本信号 ⇒ 这里退出管理态。 */
+  private onManageExitRequest(): void {
+    if (this.editing) {
+      this.exitEditing();
+    }
+  }
+
+  /**
+   * s126 缺陷①：把管理态同步给宿主 Index（它据此让顶栏在管理态期间走不透明页面底色）。
+   * ★为什么不只靠顶栏自己判滚动：未滚动时顶栏是透明 + THIN 磨砂（Material 档），
+   * 而操作条是自己的实底 ⇒ 「上下与其本身脱节」；滚起来后顶栏切实底 ⇒ 又「恢复一致」——
+   * 这正是用户描述的两句现象。管理态期间两段必须同源，故由宿主统一给同一个底色令牌。
+   */
+  private publishManaging(): void {
+    AppStorage.setOrCreate<boolean>(AppKeys.shelfManaging, this.editing);
+  }
 
   private onShelfRevision(): void {
     // 初值 0 ⇒ 首次绑定不会误触发（@Watch 只在变化后回调）
@@ -150,6 +197,24 @@ export struct BookshelfPage {
       this.loadedOnce = true;
       this.list = items;
       this.progressMap = map;
+      // s124 需求 1：重查之后把选中集里已不在册的键剔掉（别处删了书、下拉刷新、批量移出后收敛）；
+      // 一本书都没剩 ⇒ 直接退出管理态，不留一条「已选 0 项」的死操作条。
+      if (this.editing) {
+        const alive: string[] = [];
+        for (let i: number = 0; i < items.length; i++) {
+          const k: string = items[i].sourceId + '_' + items[i].id;
+          if (this.selIds.indexOf(k) >= 0) {
+            alive.push(k);
+          }
+        }
+        if (alive.length === 0) {
+          this.editing = false;
+          this.publishManaging();
+          this.selIds = [];
+        } else if (alive.length !== this.selIds.length) {
+          this.selIds = alive;
+        }
+      }
       // T3：顺手把阅读条数推给「更多」页行尾角标（本页已经查过 history，零额外开销；
       // 否则用户没进过阅读记录页时那一行会一直显示「未知」）
       AppStorage.setOrCreate<number>('readHistoryCount', history.length);
@@ -182,6 +247,21 @@ export struct BookshelfPage {
       });
   }
 
+  /**
+   * 图源显示名（s124 需求 2：默认封面那行小字）。SourceManager.nameOf 是同步内存查表，无 IO；
+   * 源已卸或宿主直连 ⇒ 回空串，SourceCover 退成「只有图形、没有字」。
+   */
+  private sourceNameOf(sourceId: string): string {
+    if (sourceId.length === 0) {
+      return '';
+    }
+    try {
+      return SourceManager.getInstance().nameOf(sourceId);
+    } catch (err) {
+      return '';
+    }
+  }
+
   /** 新七条第 5 条：源是否还在册。只用来决定确认框怎么说，删除路径本身不读它（孤儿条目必须删得掉）。 */
   private sourceAlive(sourceId: string): boolean {
     try {
@@ -192,21 +272,117 @@ export struct BookshelfPage {
     }
   }
 
+  // ------------------------------------------------------ s124 需求 1：管理态（批量多选）
+  // ★原「长按 ⇒ 单本确认框 ⇒ 删这一行」那条链（confirmRemove / doRemove，新七条第 5 条的实现）
+  //   已被下面的管理态整条接走：单本删除 = 长按选中 1 项再按「移出书架」，路径与批量同一条，
+  //   所以这里不再保留第二套删除代码（两套删除 = 两套确认文案 + 两套闸门，必然走岔）。
+  //   保留的口径一条没丢：只碰本地 bookshelf 表、不联网、图源已卸也删得掉（sourceAlive 只用于文案）。
+
+  /** 选中集成员判断用的键：与 ForEach 键、sharedTransition id 同规则（sourceId 前缀防撞号）。 */
+  private cellKey(item: MangaSummary): string {
+    return item.sourceId + '_' + item.id;
+  }
+
+  private isSelected(item: MangaSummary): boolean {
+    return this.selIds.indexOf(this.cellKey(item)) >= 0;
+  }
+
   /**
-   * 新七条第 5 条：长按封面 ⇒ 确认框 ⇒ 移出书架。
-   * 刻意不复用 DetailPage 的 onShelf（那条链路要先取到图源数据才渲染得出按钮）；
-   * 这里从确认框到落库全程只有本地 bookshelf 表，插件删了、没网也走得通。
+   * 写入选中集：**永远换新数组**而不是 push/splice。
+   * ArkUI V1 虽观测数组变更方法，但「换引用」是唯一在所有版本上都无歧义的刷新口径，
+   * 而这里的数组规模 = 选中数（不是全书架），一次复制的成本可以忽略。
    */
-  private confirmRemove(m: MangaSummary): void {
-    if (this.removing) {
+  private setSelection(next: string[]): void {
+    this.selIds = next;
+  }
+
+  /** 长按 = 进管理态并选中该项（已选中时不反选：长按的语义是「我要管它」，不是「取消」）。 */
+  private enterEditing(item: MangaSummary): void {
+    const key: string = this.cellKey(item);
+    if (!this.editing) {
+      this.editing = true;
+      this.publishManaging();
+      this.setSelection([key]);
       return;
     }
-    const alive: boolean = this.sourceAlive(m.sourceId);
+    if (this.selIds.indexOf(key) < 0) {
+      const next: string[] = this.selIds.slice();
+      next.push(key);
+      this.setSelection(next);
+    }
+  }
+
+  /** 管理态下点封面 = 切换选中。 */
+  private toggleSelect(item: MangaSummary): void {
+    const key: string = this.cellKey(item);
+    const at: number = this.selIds.indexOf(key);
+    if (at >= 0) {
+      const next: string[] = this.selIds.slice();
+      next.splice(at, 1);
+      this.setSelection(next);
+      return;
+    }
+    const grown: string[] = this.selIds.slice();
+    grown.push(key);
+    this.setSelection(grown);
+  }
+
+  /**
+   * 退出管理态（清空选择）；「退出管理」按钮、批量移出成功、宿主 Index 转发的返回手势（s126 缺陷②）
+   * 三处都走这里。
+   */
+  private exitEditing(): void {
+    this.editing = false;
+    this.publishManaging();
+    this.setSelection([]);
+    // s126 缺陷①收尾：管理态期间顶栏被钉在不透明页面底色；退出后按**实际滚动位置**重报进度，
+    // 让顶栏回到「滚到哪里就是哪档」，不会停在退出那一刻的残留档上。
+    Anim.reportTopBar(this.gridScroller.currentOffset().yOffset);
+  }
+
+  /**
+   * 全选 / 取消全选：已全选 ⇒ 清空；否则选中当前列表全部。
+   * 判据用 selIds.length（不是逐条比对）⇒ reload 后即便残留了已不在册的键，
+   * 再点一次也是「补齐全选」，观感不会反直觉。
+   */
+  private toggleSelectAll(): void {
+    if (this.selIds.length >= this.list.length && this.list.length > 0) {
+      this.setSelection([]);
+      return;
+    }
+    const all: string[] = [];
+    for (let i: number = 0; i < this.list.length; i++) {
+      all.push(this.cellKey(this.list[i]));
+    }
+    this.setSelection(all);
+  }
+
+  /**
+   * 管理态的确认框：一本时沿用单条文案，多本时给条数 + 「已卸源」提示。
+   * 与 confirmRemove 同一套 AlertDialog 参数（居中、autoCancel、次按钮红色）。
+   */
+  private confirmRemoveSelected(): void {
+    if (this.removing || this.selIds.length === 0) {
+      return;
+    }
+    const n: number = this.selIds.length;
+    let deadCount: number = 0;
+    for (let i: number = 0; i < this.list.length; i++) {
+      const m: MangaSummary = this.list[i];
+      if (this.isSelected(m) && !this.sourceAlive(m.sourceId)) {
+        deadCount = deadCount + 1;
+      }
+    }
+    let msg: string = '确定把选中的 ' + n + ' 本从书架移出？阅读进度会保留。';
+    if (n === 1) {
+      msg = '确定把选中的这 1 本从书架移出？阅读进度会保留。';
+    }
+    if (deadCount > 0) {
+      msg = msg + '其中 ' + deadCount + ' 本的图源已不在册。';
+    }
     AlertDialog.show({
       title: '移出书架',
-      message: alive
-        ? '把《' + m.title + '》从书架移出？阅读进度会保留。'
-        : '《' + m.title + '》的图源已经不在册了。要把它从书架移出吗？',
+      message: msg,
       autoCancel: true,
       alignment: DialogAlignment.Center,
       primaryButton: {
@@ -218,62 +394,199 @@ export struct BookshelfPage {
         value: '移出',
         fontColor: Theme.error,
         action: () => {
-          this.doRemove(m);
+          this.doRemoveMany();
         }
       }
     });
   }
 
-  /** 真正落库：只删 bookshelf 表那一行（不碰图源）；成功后推 shelfRevision，列表由本页 @Watch 重查收敛。 */
-  private doRemove(m: MangaSummary): void {
+  /**
+   * 批量落库：只删 bookshelf 表这些行（data/db/MangaRepository.ets removeManyFromBookshelf）。
+   * 成功 ⇒ 退出管理态 + 推 shelfRevision 让本页重查收敛（与 doRemove 同协议，不手改 this.list）；
+   * 部分成功（done < 选中数）⇒ 文案里报实际条数，不假装全删了。
+   */
+  private doRemoveMany(): void {
+    if (this.removing) {
+      return;
+    }
+    const ids: string[] = [];
+    for (let i: number = 0; i < this.list.length; i++) {
+      const m: MangaSummary = this.list[i];
+      if (this.isSelected(m)) {
+        ids.push(m.id);
+      }
+    }
+    if (ids.length === 0) {
+      return;
+    }
+    const asked: number = ids.length;
     this.removing = true;
-    MangaRepository.getInstance().removeFromBookshelf(m.id).then((): void => {
+    MangaRepository.getInstance().removeManyFromBookshelf(ids).then((done: number): void => {
       this.removing = false;
-      // 与 pages/DetailPage.ets:395-408 的 onShelf 同一协议：只推版本号，让本页（及其他订阅者）重查后收敛，
-      // 不在这里手改 this.list —— 手改会让 reload() 里的 loading 判据在「删掉最后一本」时误显示加载态。
+      this.exitEditing();
       const cur: number = AppStorage.get<number>('shelfRevision') ?? 0;
       AppStorage.setOrCreate<number>('shelfRevision', cur + 1);
-      promptAction.showToast({ message: '已移出书架' });
+      if (done < asked) {
+        promptAction.showToast({ message: '已移出 ' + done + ' 本，' + (asked - done) + ' 本未成功' });
+        return;
+      }
+      promptAction.showToast({ message: '已移出 ' + done + ' 本' });
     }).catch((err: Object): void => {
       this.removing = false;
       promptAction.showToast({ message: '移出失败：' + (err as BusinessError).message });
     });
   }
 
+  /**
+   * 管理态操作条（顶栏下方常驻一条，Dim.toolbarH 高）。
+   * 做在页面内顶部而非悬浮底部：底部 16..72vp 是 Tab 悬浮胶囊的地盘（r6 真机取证）。
+   *
+   * s126 缺陷①（用户 m00870）：**底色从 cardColor 改成 Theme.background（页面根容器同一个令牌）**，
+   * 并由宿主 Index 在管理态期间用 forceSolid 钉住顶栏的实底档（s127 起 flatBackground 已恒 true
+   * = 顶栏实底档与页面底色本就同源，管理态只需再排除玻璃材质）。原来这里三段不同源 —— 顶栏（未滚动 = 透明 + THIN 磨砂 / 滚动后 = cardColor 实底）、
+   * 本条（cardColor 实底）、网格区（Theme.background）⇒「管理页面的上下都比其本身更白，向下滚动后
+   * 才与上方恢复一致」就是这三段在滚动前后重新配对的结果。三段同值后，滚动前后不可能再脱节；
+   * 条的边界只留一条 1px 分隔线（不再靠色块分离，避免又出现一块"更白/更暗"的皮）。
+   */
+  @Builder
+  ManageBar() {
+    Row() {
+      Text('已选 ' + this.selIds.length + ' 项')
+        .fontSize(Type.subtitleS)
+        .fontWeight(Type.subtitleSWeight)
+        .fontColor(Theme.text1(this.isDark))
+        .maxLines(1)
+        .layoutWeight(1)
+
+      Text(this.selIds.length >= this.list.length && this.list.length > 0 ? '取消全选' : '全选')
+        .fontSize(Type.subtitleS)
+        .fontColor(Theme.brandOf(this.isDark))
+        .height(Dim.backHit)
+        .padding({ left: Gap.sm, right: Gap.sm })
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
+        .onClick(() => {
+          this.toggleSelectAll();
+        })
+
+      Text('移出书架')
+        .fontSize(Type.subtitleS)
+        .fontColor(this.selIds.length > 0 ? Theme.error : Theme.text3(this.isDark))
+        .height(Dim.backHit)
+        .padding({ left: Gap.sm, right: Gap.sm })
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
+        .enabled(this.selIds.length > 0 && !this.removing)
+        .onClick(() => {
+          this.confirmRemoveSelected();
+        })
+
+      Text('退出管理')
+        .fontSize(Type.subtitleS)
+        .fontColor(Theme.text2(this.isDark))
+        .height(Dim.backHit)
+        .padding({ left: Gap.sm, right: Gap.sm })
+        .clickEffect({ level: ClickEffectLevel.LIGHT })
+        .onClick(() => {
+          this.exitEditing();
+        })
+    }
+    .width('100%')
+    .height(Dim.toolbarH)
+    .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
+    .backgroundColor(Theme.background(this.isDark))
+    .border({ width: { bottom: 1 }, color: Theme.dividerColor(this.isDark) })
+  }
+
   @Builder
   CoverCell(item: MangaSummary, progress: string) {
     Column() {
       Stack({ alignContent: Alignment.BottomEnd }) {
-        Image(item.coverUrl.length > 0 ? item.coverUrl : $r('app.media.ic_app'))
-          .width('100%')
-          .aspectRatio(Dim.coverRatio)
-          .objectFit(ImageFit.Cover)
-          .borderRadius(Rad.sm)
-          .backgroundColor(Theme.coverColor(this.isDark))
-          .draggable(false)
-          // re-ui：封面换官方图片内容过渡（@since 21，image.d.ts:1722）—— 占位色 → 真图
-          // 淡入而非硬切；配合下方 1px 内描边，浅色模式下封面不再"糊"进白底。
-          .contentTransition(ContentTransitionEffect.OPACITY)
-          // re-ui：一层极淡投影把封面从页面底色上"抬"起来。画在 Image 本身（不是外层 Stack）
-          // 才会跟随封面圆角，画在 Stack 上会得到一圈直角方影。阴影色走 Theme.shadowCard。
-          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
-          // s30 第 7 条「从哪来、到哪去」：这枚封面与详情页头图共享同一条转场线（id 规则 =
-          // 'cover_' + sourceId + '_' + 作品 id，两边必须逐字符一致；带 sourceId 是因为不同源的
-          // 作品 id 会撞号）。API = sharedTransition（common.d.ts:20241，@since 7，classic router 兼容）。
-          // ★ id 只能配在两页各一枚组件上：详情页「相关推荐」那批 DetailCover 刻意**不带** id，
-          //   否则一页内同 id 超两枚 = 撞 SDK 上限，转场会挑错目标。
-          // s31 第 6 条（用户原话「从书架点开书本和关闭书本的时候动画应当统一……适当放缓动画速度」）：
-          // 时长从 contentIn(220) 换 pageHero(360)，与 pages/DetailPage.ets 头图那一枚**逐字同参**。
-          // 为什么必须两边同值：共享元素两端各自的 options 里 duration/curve 谁生效由框架决定，
-          // 两边不同值时进入与退出的观感会不对称（这正是用户说的「点开是一套、关闭是另一套」）。
-          .sharedTransition('cover_' + item.sourceId + '_' + item.id, {
-            duration: Anim.pageHero,
-            curve: Anim.curveEaseOut(),
-            type: SharedTransitionEffectType.Exchange,
-            // s32 第 1 条：飞行的封面必须压在目标页之上（默认 0 会被目标页不透明根底盖住
-            // ⇒ 返回时看不见封面飞回，只剩淡出 = 两个方向观感不一致）。三处同值。
-            zIndex: Anim.heroZ
+        // s124 需求 2（用户 m00271）：没有封面 ⇒ 铺该图源的默认封面，不再兜 $r('app.media.ic_app')
+        // （app 图标跟这本书、跟它的源都没关系 = 用户眼里的"白屏/占位图"）。
+        // ★只在**有封面**时才挂这枚带 sharedTransition 的真实 Image：共享元素转场要求两端各一枚
+        // 真实节点且 id 成对，没有图可飞就不该占这个 id（书架封面无受控缓存那条开放项不变，
+        // 见 view/common/CoverImage.ets 文件头的说明）。
+        if (item.coverUrl.length === 0) {
+          SourceCover({
+            sourceId: item.sourceId,
+            sourceName: this.sourceNameOf(item.sourceId),
+            radius: Rad.sm,
+            glyphSize: 26
           })
+        } else {
+          Image(item.coverUrl.length > 0 ? item.coverUrl : $r('app.media.ic_app'))
+            .width('100%')
+            .aspectRatio(Dim.coverRatio)
+            .objectFit(ImageFit.Cover)
+            .borderRadius(Rad.sm)
+            .backgroundColor(Theme.coverColor(this.isDark))
+            .draggable(false)
+            // re-ui：封面换官方图片内容过渡（@since 21，image.d.ts:1722）—— 占位色 → 真图
+            // 淡入而非硬切；配合下方 1px 内描边，浅色模式下封面不再"糊"进白底。
+            .contentTransition(ContentTransitionEffect.OPACITY)
+            // s124 需求 1：选中态走**属性级**表达式（不只看徽标那个 if 分支）⇒ V1 的属性刷新
+            // 是这一套里最稳的一条路，万一条件渲染的刷新边界出问题，这圈品牌描边仍然如实反映选中集。
+            // ★s127 实测：这句「万一」真的发生了（@Builder 值传参不随 selIds 刷新 = 只有描边没有勾，
+            //   见下面徽标那段的说明）。这圈描边就是当时留下的一半正确答案，徽标现改为内联条件渲染。
+            // 管理态下才可能出现（宽 2），非管理态恒 0 ⇒ 与 re-ui 那条 1px 描边互不干扰。
+            .border({
+              width: this.editing && this.isSelected(item) ? 2 : 0,
+              color: Theme.brandOf(this.isDark)
+            })
+            // re-ui：一层极淡投影把封面从页面底色上"抬"起来。画在 Image 本身（不是外层 Stack）
+            // 才会跟随封面圆角，画在 Stack 上会得到一圈直角方影。阴影色走 Theme.shadowCard。
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
+            // s30 第 7 条「从哪来、到哪去」：这枚封面与详情页头图共享同一条转场线（id 规则 =
+            // 'cover_' + sourceId + '_' + 作品 id，两边必须逐字符一致；带 sourceId 是因为不同源的
+            // 作品 id 会撞号）。API = sharedTransition（common.d.ts:20241，@since 7，classic router 兼容）。
+            // ★ id 只能配在两页各一枚组件上：详情页「相关推荐」那批 DetailCover 刻意**不带** id，
+            //   否则一页内同 id 超两枚 = 撞 SDK 上限，转场会挑错目标。
+            // s31 第 6 条（用户原话「从书架点开书本和关闭书本的时候动画应当统一……适当放缓动画速度」）：
+            // 时长从 contentIn(220) 换 pageHero(360)，与 pages/DetailPage.ets 头图那一枚**逐字同参**。
+            // 为什么必须两边同值：共享元素两端各自的 options 里 duration/curve 谁生效由框架决定，
+            // 两边不同值时进入与退出的观感会不对称（这正是用户说的「点开是一套、关闭是另一套」）。
+            .sharedTransition('cover_' + item.sourceId + '_' + item.id, {
+              duration: Anim.pageHero,
+              curve: Anim.curveEaseOut(),
+              type: SharedTransitionEffectType.Exchange,
+              // s32 第 1 条：飞行的封面必须压在目标页之上（默认 0 会被目标页不透明根底盖住
+              // ⇒ 返回时看不见封面飞回，只剩淡出 = 两个方向观感不一致）。三处同值。
+              zIndex: Anim.heroZ
+            })
+        }
+
+        // s124 需求 1：管理态下的选中徽标。★用 position 定位而不是换 Stack 的 alignContent：
+        // 右下角已有一条进度胶囊（Alignment.BottomEnd），一个 Stack 只有一个 alignContent。
+        //
+        // s127 缺陷①（用户 m00271 批次回传「除第一本外只有四面加粗的选中标识、没有勾」）：
+        // ★★这里**刻意内联两支 if/else，不走 @Builder + 值传参**。原来写成
+        // `this.SelectBadge(this.isSelected(item))` —— @Builder 的普通入参是**一次性值快照**，
+        // 框架的节点级依赖只在「求值这段 build 时读到过的状态变量」上登记；把 boolean 当参数
+        // 传进去，selIds 变化后框架认为参数不变 ⇒ 不重建那支 if，于是**勾永远停在进管理态
+        // 那一刻选中的第一本**（第一本恰好是长按进去时选中的，所以它一直对；后来点选的本
+        // 只更新了封面那圈**属性级**描边 —— 描边写在 Image 的属性表达式里、每次重算都重新
+        // 求值，所以「四面加粗但没有勾」= 属性刷新到位、条件渲染没跟上，正是这条因果的两半）。
+        // 内联后 this.isSelected(item) 直接在 CoverCell 的 build 体里求值 ⇒ selIds 一变即重建。
+        if (this.editing && this.isSelected(item)) {
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(14)
+            .fontColor([Theme.white])
+            .width(20)
+            .height(20)
+            .borderRadius(Rad.circle)
+            .backgroundColor(Theme.brandOf(this.isDark))
+            .accessibilityText('已选中')
+            .position({ x: Gap.sm, y: Gap.sm })
+        } else if (this.editing) {
+          Column() {
+          }
+          .width(20)
+          .height(20)
+          .borderRadius(Rad.circle)
+          .backgroundColor('#33000000')
+          .border({ width: 1.5, color: Theme.white })
+          .accessibilityText('未选中')
+          .position({ x: Gap.sm, y: Gap.sm })
+        }
 
         if (progress.length > 0) {
           // re-ui：进度角标改成「胶囊 + 品牌淡光」，字号走 Caption_M，间距走 Gap/Rad 令牌
@@ -306,14 +619,21 @@ export struct BookshelfPage {
     // C6-②：点按反馈（系统触感缩放，A7）
     .clickEffect({ level: ClickEffectLevel.LIGHT })
     .onClick(() => {
+      // s124 需求 1：管理态下点封面 = 切换选中；非管理态维持「点封面进详情」。
+      if (this.editing) {
+        this.toggleSelect(item);
+        return;
+      }
       this.openManga(item);
     })
-    // 新七条第 5 条：长按 = 移出书架。TapGesture 与 LongPressGesture 系统本身互不冲突，
+    // 新七条第 5 条：长按 = 处理「移出这一本」。TapGesture 与 LongPressGesture 系统本身互不冲突，
     // 这里**不要**用 GestureGroup 串（串成 EXCLUDE 会让点按进详情失效，同 SearchPage.ets:731 的口径）。
+    // s124 需求 1 起改为**进管理态并选中**：官方「列表/网格批量操作」的入口就是长按，
+    // 一次长按换一次确认框太轻（要清 50 本得长按 50 次），换进管理态后单本删除仍在管理态里做得到。
     .gesture(
       LongPressGesture({ duration: 400 })
         .onAction((): void => {
-          this.confirmRemove(item);
+          this.enterEditing(item);
         })
     )
   }
@@ -388,13 +708,19 @@ export struct BookshelfPage {
       } else {
         Column() {
           // 新七条第 5 条（lead 补，11-12 17:05）：长按是隐藏触点，UI 上零提示 = 用户找不到删除入口。
-          // 只在「有书」这一支出现（空态不需要），一行灰字不吃高度，比改成右滑/多选的成本低得多。
-          Text('长按封面可移出书架')
-            .fontSize(Type.bodyS)
-            .fontColor(Theme.text3(this.isDark))
-            .width('100%')
-            .textAlign(TextAlign.Start)
-            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.xs / 2 })
+          // 只在「有书」这一支出现（空态不需要），一行灰字不吃高度。
+          // s124 需求 1：管理态下这一行换成**操作条**（已选 N 项 / 全选 / 移出书架 / 退出管理），
+          // 提示语同步改成「进管理态」的说法（原来写的是「移出书架」，现在长按不再直接删）。
+          if (this.editing) {
+            this.ManageBar();
+          } else {
+            Text('长按封面可批量管理')
+              .fontSize(Type.bodyS)
+              .fontColor(Theme.text3(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Start)
+              .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.xs / 2 })
+          }
           Refresh({ refreshing: $$this.refreshing }) {
             Grid(this.gridScroller) {
               ForEach(this.list, (item: MangaSummary, index: number) => {

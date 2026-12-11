@@ -11,6 +11,9 @@
  * ★ 与 view/common/MangaGridCard.ets 的封面块同形（retain 在前 unpin 在后的持有账本、地址变化
  *   重取、失败回到占位色块不留白洞）。两处刻意各自独立：栅格卡还带标题/图源小字与简繁转换。
  *   ★纪律一致 ⇒ 以后改「持有账本」这条纪律要同时改两处（在此登记，免得漏改）。
+ * s124 需求 2（用户 m00271）：确认取不到封面 ⇒ 铺该图源的默认封面 SourceCover（不再是纯底色）。
+ *   源名不要求调用方传：本件自己按 sourceId 问 SourceManager.nameOf（同步内存查表，无 IO），
+ *   三处调用点的入参因此一字未改。宿主直连（sourceId 空）时源名为空 ⇒ SourceCover 只画图形。
  * ★ 书架（view/bookshelf/BookshelfPage.ets）的封面**没有**换成本组件：那一枚带共享元素转场
  *   id（与详情页头图成对，见 s30 第 7 条 / §35 第 4 条）+ 内容过渡 + 投影，转场只能配在真实
  *   节点上、不能隔着自定义组件配 ⇒ 它仍走裸 Image，已按开放项登记（书架封面无受控缓存）。
@@ -19,7 +22,9 @@
 import { image } from '@kit.ImageKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Theme, Gap, Rad } from './Theme';
+import { SourceCover } from './SourceCover';
 import { ImageCache } from '../../data/image/ImageCache';
+import { SourceManager } from '../../data/source/SourceManager';
 
 @Component
 export struct CoverImage {
@@ -45,6 +50,11 @@ export struct CoverImage {
   @StorageProp('isDark') isDark: boolean = false;
 
   @State pm: image.PixelMap | undefined = undefined;
+  /**
+   * s124 需求 2：**确认**取不到封面（地址为空 或 拉图抛错）才为真。
+   * ★刻意与「还没到货」分开：地址有值但请求在飞时保持 false ⇒ 中途铺色块会闪一下假封面。
+   */
+  @State failed: boolean = false;
   /**
    * 与 @State pm 分开的持有账本（同 ReaderView / MangaGridCard 的口径）：清理缓存与 LRU
    * 淘汰都不该 release 仍在显示的那一张，否则 Image 画整幅纯黑且不抛异常不留日志。
@@ -77,20 +87,36 @@ export struct CoverImage {
   /** 列表/栅格虚拟滚动会复用节点：地址或图源变了必须清掉旧图重取，否则串封面。 */
   onCoverChanged(): void {
     this.setShown(undefined);
+    this.failed = false;
     this.load();
   }
 
   private async load(): Promise<void> {
     if (this.coverUrl.length === 0) {
+      this.failed = true;
       return;
     }
     try {
       const map: image.PixelMap = await ImageCache.getInstance().loadCover(this.coverUrl, this.sourceId);
       this.setShown(map);
     } catch (err) {
-      // 封面取不到 = 回到占位色块（各处原行为就是「留底色」），只留一条日志不打扰用户
+      // s124 需求 2：封面取不到 ⇒ 铺图源默认封面（原来是留底色 = 用户眼里的「白屏」），
+      // 只留一条日志不打扰用户
       const e = err as BusinessError;
       console.error('[CoverImage] cover failed: code=' + e.code + ' msg=' + e.message);
+      this.failed = true;
+    }
+  }
+
+  /** 图源名（默认封面右下角那行小字）；查不到（宿主直连 / 源已卸）回空串 ⇒ 只画图形。 */
+  private sourceLabel(): string {
+    if (this.sourceId.length === 0) {
+      return '';
+    }
+    try {
+      return SourceManager.getInstance().nameOf(this.sourceId);
+    } catch (err) {
+      return '';
     }
   }
 
@@ -120,6 +146,16 @@ export struct CoverImage {
             offsetY: this.elevate ? 2 : 0,
             offsetX: 0
           })
+      } else if (this.failed) {
+        // s124 需求 2：确认取不到封面 ⇒ 铺该图源的默认封面（原来是纯底色 = 用户眼里的「白屏」）。
+        // 小尺寸（列表行 44×58 那类）自动关掉源名、图形也缩一档，免得字糊在盒子里。
+        SourceCover({
+          sourceId: this.sourceId,
+          sourceName: this.sourceLabel(),
+          radius: this.radius,
+          showName: this.h >= 96,
+          glyphSize: this.h > 0 && this.h < 64 ? 16 : 20
+        })
       }
     }
     .width(this.w > 0 ? this.w : '100%')

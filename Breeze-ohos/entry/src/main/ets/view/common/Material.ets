@@ -230,7 +230,7 @@ export class SurfaceMaterial {
   /**
    * r5 之后本方法**暂无调用方**（底栏整文件已退回 main 形态，见 commit 47fe11b），
    * 保留是因为它记录了一条实测结论，且下一轮若走「无 IMMERSIVE 就不进 HdsTabs」这条
-   * 预案会立刻用到。两条硬事实（csu/DeepSeek 复核本地 SDK 声明后确认）：
+   * 预案会立刻用到。两条硬事实（逐条对着本地 SDK 声明复核后确认）：
    *  ① materialType 与 lightColor 是 HdsTabsFloatingStyle 上**两个独立字段**
    *     （@hms.hds.hdsBaseComponent.d.ets:5444 lightColor / :5453 systemMaterialEffect）
    *     ⇒ 把 materialType 设成 NONE **关不掉那层蓝光**，蓝光只认 lightColor；

@@ -33,6 +33,14 @@ export class FeatureDiag {
    */
   spBlocked: number = 0;
 
+  /**
+   * 搜索：被并发闸门的整批时间线判超时的源数（s125 性能 P01 起）。
+   * 为什么单独一枚：闸门 + 超时上线后，「这一源没结果」新增了一种成因 = 它排在第 2 批
+   * 而整批 20s 预算先跑完（连发都没发出去）。它与「源自己报错」在横幅上都写一句人话，
+   * 屏上判不出来；有这一枚才能分辨「闸门太紧/预算太短」与「源真的挂了」。
+   */
+  spTimeout: number = 0;
+
   /** 评论：提交（发评 + 回复）发起次数。 */
   cmCalls: number = 0;
   /** 评论：插件回成功且已落位/重拉的次数。 */
@@ -63,6 +71,9 @@ export class FeatureDiag {
     const d: FeatureDiag = FeatureDiag.get();
     return 'sp=' + d.spCalls + '/' + d.spOk + '/' + d.spFail + '/' + d.spEnd + '/' + d.spStale + '/' + d.spBlocked
       + ' cm=' + d.cmCalls + '/' + d.cmOk + '/' + d.cmFail + '/' + d.cmNoRoute + '/' + d.cmRefetch
-      + ' iq=' + d.iqWrites + '/' + d.iqLast;
+      + ' iq=' + d.iqWrites + '/' + d.iqLast
+      // s125 P01：附加在末尾而不是并进 sp= 那一串 —— 那一串的段位次序已被 pages/Index.ets
+      // 的 20 号行注释引用，改段位等于把过去的回传读数作废。
+      + ' spTo=' + d.spTimeout;
   }
 }

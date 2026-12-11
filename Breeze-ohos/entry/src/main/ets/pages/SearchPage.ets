@@ -44,9 +44,39 @@ import { LastSourceStore } from '../view/search/LastSourceStore';
 import { Logger } from '../util/Logger';
 import { FeatureDiag } from '../util/FeatureDiag';
 import { errBriefForScreen, errLog, errTextOf } from '../util/ErrText';
+import { mapPool, withTimeout, budgetLeft } from '../util/Async';
 
 /** 聚合搜索伪图源 id（chips 行首「全部」）。 */
 const ALL_SOURCES_ID: string = '__all__';
+
+/**
+ * s125 性能 P01（判据 R-B）：聚合搜索的并发闸门与整批时间线。
+ *
+ * 原状 = doSearch / loadMoreResults 各把「目标源」一次性全推给 Promise.all：
+ * 十几个插件源同时压在同一个 qjs worker 与同一轮事件循环上（每发在插件内部还各吃
+ * 10s 硬超时，这事实本仓在 pages/DetailPage.ets:333 自证过），且 Promise.all 没有
+ * 整批超时 ⇒ 只要有一个源的 promise 永不 settle，整页就永远停在 loading=true。
+ * 判据 R-B 双缺（无上限 + 无超时），这一处补齐。
+ *
+ * 4 = 「单 worker 不排队 + 20s 预算内跑得完 3 轮」的量级（PERF_SCAN P01 改法给的档位）。
+ *   改值必须用 12 个插件真机复测：调小会拉长首屏总耗时，调大就回到原来的拥塞。
+ * 20000 = 整批（首屏与翻页各一条时间线）的硬上限，与 HttpClient 的 readTimeout 30s
+ *   不成倍数关系是刻意的 —— 整批比单请求先超时，页面才能先出「已到手的那几源」。
+ * 600 = 单条 task 的最小剩余预算：低于它就不发了（发了也一定来不及，只会白占一个连接），
+ *   直接判该源超时。这样整批最坏耗时被 AGG_DEADLINE_MS 钉死，不是「批数 × 单条上限」相乘。
+ */
+const AGG_CONCURRENCY: number = 4;
+const AGG_DEADLINE_MS: number = 20000;
+const AGG_MIN_BUDGET_MS: number = 600;
+
+/**
+ * 闸门判超时的上屏文案：★ 定死串、不带源名也不带任何技术片段。两个理由：
+ * ① s39 的归并口径 = 「上屏文案逐字相同 ⇒ 同一组原因」，逐源拼时间数字会让 N 个源
+ *   算成 N 组原因，横幅立刻退回「同一句刷 N 遍」的老毛病；
+ * ② 与 errBriefForScreen 出来的句子同档，混排时不会有一句格外长。
+ * 源名由出参的 name 字段带（横幅那侧负责拼），所以这一串保持恒定。
+ */
+const AGG_TIMEOUT_TEXT: string = '请求超时';
 
 /** 单源搜索结果收集（类实例承载，避开裸对象字面量限制）。 */
 class SourceOutcome {
@@ -571,6 +601,55 @@ struct SearchPage {
   }
 
   /**
+   * s125 性能 P01（判据 R-B + R-E）：一次「多源并发取数」的统一出口，首屏与翻页共用。
+   * 三件套：并发闸门 AGG_CONCURRENCY + 整批硬上限 AGG_DEADLINE_MS + 批间让帧（都在 util/Async）。
+   *
+   * ★ 下标对齐：mapPool 按批 await ⇒ 返回数组与入参下标一一对应，doSearch 那边
+   *   `outs[i]` ↔ `targets[i]`、翻页那边 `outs[i]` ↔ `open[i]` 的既有消费口径一字不用改
+   *   （PERF_SCAN P01 特别点过「别 push」，这里就是靠下标而不是 push 满足它）。
+   * ★ 整批超时怎么落（判据 R-E「超时 ≠ 取消」）：withTimeout 超的是「调用方等待」，
+   *   闸门里那条请求还在它自己链上跑。所以不采用「withTimeout 包整池 + 迟到结果无人认领」
+   *   的写法（那会留下一池没人收的出参），而是**单条各掐表**：每条 task 的超时取
+   *   上限 = 整批剩余预算；剩余不足 AGG_MIN_BUDGET_MS 就干脆不发（连请求都不占）。
+   *   两条腿（自己超时 / 预算耗尽）都只给这一源写一句 err，别源的结论不受影响；
+   *   迟到请求由既有代数 searchSeq 作废（loadMoreResults 里那段「换代即丢弃」的保护原样留着）。
+   * ★ 失败文案 = 定死串「请求超时」⇒ 与断网那批「同一句人话」一起进 groupReasons 归并，
+   *   不会十几条源各刷一遍（s39 那套归并口径在这里自动生效）。
+   */
+  private async runAggregated(count: number, nameOf: (index: number) => string,
+    one: (index: number) => Promise<SourceOutcome>, label: string): Promise<SourceOutcome[]> {
+    const deadlineAt: number = Date.now() + AGG_DEADLINE_MS;
+    return await mapPool<SourceOutcome>(count, AGG_CONCURRENCY, async (index: number): Promise<SourceOutcome> => {
+      const left: number = budgetLeft(deadlineAt, AGG_MIN_BUDGET_MS);
+      if (left <= 0) {
+        // 排到这一源时整批预算已经花完 ⇒ 不发这一发（发了必然来不及，还白占一条链路）
+        FeatureDiag.get().spTimeout += 1;
+        Logger.w('[Search] ' + label + ' 整批预算耗尽，第 ' + (index + 1) + ' 源未发起');
+        const out: SourceOutcome = new SourceOutcome();
+        out.name = nameOf(index);
+        out.err = AGG_TIMEOUT_TEXT;
+        out.reached = true;
+        return out;
+      }
+      try {
+        return await withTimeout<SourceOutcome>(one(index), left, label);
+      } catch (err) {
+        // 只有两种东西会走到这里：withTimeout 的超时（本函数自己造的），以及 task 内部
+        // 没吃掉的意外。searchOne / searchOnePage 都各自 catch 过一切、永不抛出，
+        // 所以这一支正常情况只可能是超时；意外也按同一句人话收口，绝不冒泡打断别源。
+        FeatureDiag.get().spTimeout += 1;
+        Logger.w('[Search] ' + label + ' 第 ' + (index + 1) + ' 源超时/异常：' + errTextOf(err as Object));
+        const out: SourceOutcome = new SourceOutcome();
+        // 与 searchOne 同口径：出参必须自带源名，横幅与 ErrorView 才知道「谁」超时
+        out.name = nameOf(index);
+        out.err = AGG_TIMEOUT_TEXT;
+        out.reached = true;
+        return out;
+      }
+    });
+  }
+
+  /**
    * s33 需求 2：取各源下一页。
    * ★ 触底自动翻页但**失败不无限重试**：失败的源一次性标 failed 剔除，否则弱网下每次触底
    *   都会重打一遍（评论页那边靠 hasReachedMax=false 时点一次只重试一次，这里同理收口）。
@@ -602,11 +681,14 @@ struct SearchPage {
     this.loadingMore = true;
     this.moreState = 'loading';
     const seq: number = this.searchSeq;
-    const jobs: Promise<SourceOutcome>[] = [];
-    for (let i = 0; i < open.length; i++) {
-      jobs.push(this.searchOnePage(open[i], kw));
-    }
-    const outs: SourceOutcome[] = await Promise.all(jobs);
+    // s125 P01：原先是 N 发一次全推 Promise.all（无闸无超时），现走统一闸门。
+    // 闸门分批会让尾源晚到，但 moreState / 横幅都在全部批次收敛之后才算 ⇒ 状态不会中途错位。
+    const outs: SourceOutcome[] =
+      await this.runAggregated(open.length, (i: number): string => {
+        return open[i].name;
+      }, (i: number): Promise<SourceOutcome> => {
+        return this.searchOnePage(open[i], kw);
+      }, '聚合翻页');
     if (seq !== this.searchSeq) {
       // 期间用户已改词重搜 ⇒ 这一批属于旧结果，整批丢弃（doSearch 已重置 moreState/pagings）
       this.loadingMore = false;
@@ -813,12 +895,14 @@ struct SearchPage {
       this.partialMsg = '';
     });
     try {
-      // 并发聚合：每源独立 try/catch（searchOne 内部消化），单源失败不拖垮整页
-      const jobs: Promise<SourceOutcome>[] = [];
-      for (let i = 0; i < targets.length; i++) {
-        jobs.push(this.searchOne(targets[i], kw));
-      }
-      const outs: SourceOutcome[] = await Promise.all(jobs);
+      // 并发聚合：每源独立 try/catch（searchOne 内部消化），单源失败不拖垮整页。
+      // s125 P01：并发闸门 + 整批时间线（见 runAggregated）， outs[i] ↔ targets[i] 对齐不变。
+      const outs: SourceOutcome[] =
+        await this.runAggregated(targets.length, (i: number): string => {
+          return targets[i].name;
+        }, (i: number): Promise<SourceOutcome> => {
+          return this.searchOne(targets[i], kw);
+        }, '聚合搜索');
       const merged: MangaSummary[] = [];
       // s39：errs: string[] → fails: SourceOutcome[]。旧数组存的是「源名：原因」拼好的串，
       // 拼完就没法再按原因归并了；改存原始出参，交给 groupReasons 在聚合那一步分组。

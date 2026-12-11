@@ -55,12 +55,19 @@ export struct HomePage {
       const rec: MangaSummary[] = [];
       const pages: Map<string, number> = new Map<string, number>();
       const limit: number = history.length > 6 ? 6 : history.length;
+      // s125 性能 P05：这一页只有 6 条，收益比阅读记录页小，但同一个 N+1 形态留在两处
+      // 会诱导下一个调用方照抄；批量接口一次就把它抹平（6 条 = 1 次查询而不是 6 次）。
+      const ids: string[] = [];
+      for (let i = 0; i < limit; i++) {
+        ids.push(history[i].mangaId);
+      }
+      const meta: Map<string, MangaSummary> = await repo.getMangaByIds(ids);
       for (let i = 0; i < limit; i++) {
         const p: ReadProgress = history[i];
-        const m: MangaSummary | null = await repo.getManga(p.mangaId);
-        if (m !== null) {
-          rec.push(m);
-          pages.set(m.id, p.page);
+        const found: MangaSummary | undefined = meta.get(p.mangaId);
+        if (found !== undefined) {
+          rec.push(found);
+          pages.set(found.id, p.page);
         }
       }
       this.recent = rec;

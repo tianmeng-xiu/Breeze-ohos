@@ -184,6 +184,34 @@ export class Anim {
     } else if (offsetVp > 0) {
       p = offsetVp / Anim.topBarRampVp;
     }
+    // s125 性能 P08：值没变就不写。AppStorage.setOrCreate 无条件写 = 每帧一次属性级刷新
+    // 通知，pages/Index.ets:231 那枚 @StorageProp('topBarProgress') 会跟着重算顶栏样式；
+    // 而斜坡只有 80vp ⇒ 滚到顶之后 p 恒为 1，**继续滚的每一帧都在写同一个 1**（滚到底
+    // 几百帧全是白写，手指一停还得再来一次）。六个页面都在调它（书架/发现/搜索/首页/
+    // 更多/云收藏），所以这一处判等就是全应用的收益。
+    // ★ 刻意用「实例字段记上次值」而不是回读 AppStorage.get：get 也是一次跨对象查询，
+    //   判等就没意义了；字段与 AppStorage 的一致性靠「只有本方法写这个键」保证 ——
+    //   唯一的另一个写点是 pages/Index.ets:1409（换页签归零），它走 resetTopBar 一起改。
+    if (p === Anim.reportedTopBar) {
+      return;
+    }
+    Anim.reportedTopBar = p;
     AppStorage.setOrCreate<number>('topBarProgress', p);
+  }
+
+  /** 上一次真正写进 AppStorage 的顶栏进度（P08 判等基准；初值 0 = 与 AppStorage 初始态一致）。 */
+  private static reportedTopBar: number = 0;
+
+  /**
+   * 顶栏进度归零（换页签时调）。★ 必须走这里而不是页面里直接 setOrCreate：
+   * 绕过它会让 reportedTopBar 与实际值脱节，之后从 0 滚起的第一个非零帧就会被判等吞掉，
+   * 表现为「新页签顶栏不跟着变实底」。
+   */
+  static resetTopBar(): void {
+    if (Anim.reportedTopBar === 0) {
+      return;
+    }
+    Anim.reportedTopBar = 0;
+    AppStorage.setOrCreate<number>('topBarProgress', 0);
   }
 }

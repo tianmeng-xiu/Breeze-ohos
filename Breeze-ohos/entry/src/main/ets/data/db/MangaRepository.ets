@@ -68,6 +68,56 @@ export class MangaRepository {
     }
   }
 
+  /**
+   * s125 性能 P13：一次问「这批 id 里哪些已经在书架上」，返回已在册的那些（Map 形态与
+   * getMangaByIds 一致，不用 Set 是为了避开 ArkTS 侧对集合类型作返回值时的额外约束）。
+   * 用途 = data/cloud/CloudFavoriteSync.ets 的同步循环：那里原先对每一条云端收藏都
+   * await isInBookshelf(id) 一次 ⇒ 与 addToBookshelf 自身的两次写叠成**双重 N+1**
+   *   （PERF_SCAN P13），云端 200 条就是 200 次查询 + 400 次写，还要挤在 180s 总超时里。
+   * ★ 与 isInBookshelf 同一口径：只按 manga_id 判（bookshelf 主键 = manga_id，跨源同款视为同一条）。
+   * ★ 失败**照抛**（与 getMangaByIds「吞掉返回部分结果」刻意不同）：这里的调用方正在写库，
+   *   把「查不出来」当成「都不在册」会让 res.added 虚高、且掩盖真实故障；旧路径本来也是抛。
+   */
+  async bookshelfIdsAmong(ids: string[]): Promise<Map<string, boolean>> {
+    const found: Map<string, boolean> = new Map<string, boolean>();
+    if (ids.length === 0) {
+      return found;
+    }
+    const store: relationalStore.RdbStore = DbHelper.getInstance().getStore();
+    const BATCH: number = 100;
+    try {
+      for (let start: number = 0; start < ids.length; start += BATCH) {
+        const stop: number = start + BATCH < ids.length ? start + BATCH : ids.length;
+        const marks: string[] = [];
+        const args: relationalStore.ValueType[] = [];
+        for (let i: number = start; i < stop; i++) {
+          const one: string = ids[i];
+          if (one.length === 0 || found.has(one)) {
+            continue;
+          }
+          marks.push('?');
+          args.push(one);
+        }
+        if (marks.length === 0) {
+          continue;
+        }
+        const sql: string = 'SELECT manga_id FROM ' + TABLE_BOOKSHELF
+          + ' WHERE manga_id IN (' + marks.join(',') + ')';
+        const rs: relationalStore.ResultSet = await store.querySql(sql, args);
+        try {
+          while (rs.goToNextRow()) {
+            found.set(rs.getString(rs.getColumnIndex('manga_id')), true);
+          }
+        } finally {
+          rs.close();
+        }
+      }
+    } catch (err) {
+      throw this.wrap(err, '批量查询书架状态失败');
+    }
+    return found;
+  }
+
   async isInBookshelf(id: string): Promise<boolean> {
     try {
       const store: relationalStore.RdbStore = DbHelper.getInstance().getStore();
@@ -113,6 +163,59 @@ export class MangaRepository {
     }
   }
 
+  /**
+   * 批量移出书架（s124 需求 1：书架批量管理）。
+   *
+   * 为什么是「分批并发单条 delete」而不是 predicates.in(...)：RdbPredicates 的 in 在本仓从未用过，
+   * 且 SDK 声明文件的对应方法行本机 grep 取不到证据（s124 实测）⇒ 不押未验证 API。
+   * 每条 delete 走 manga_id 主键（bookshelf 主键 = manga_id），单条成本极低；每批 8 条并发
+   * ⇒ 500 本 = 63 批，全程不阻塞 UI（都是 Promise，await 在主线程之外）。
+   * 语义：单条失败不中断整批（部分成功比整批回滚更符合「批量清理」的直觉，
+   * 且失败的那几行仍在书架上，用户看得见），返回**成功删除的条数**由调用方决定怎么报。
+   * 只删 bookshelf 表这一行：阅读进度（read_progress）与漫画元数据缓存（manga）一律不动，
+   * 与 removeFromBookshelf 同口径（"移出书架"不等于"删数据"）。
+   */
+  async removeManyFromBookshelf(ids: string[]): Promise<number> {
+    if (ids.length === 0) {
+      return 0;
+    }
+    const store: relationalStore.RdbStore = DbHelper.getInstance().getStore();
+    let done: number = 0;
+    let firstErr: Object | null = null;
+    const BATCH: number = 8;
+    for (let start: number = 0; start < ids.length; start += BATCH) {
+      const end: number = start + BATCH;
+      const stop: number = end < ids.length ? end : ids.length;
+      const jobs: Promise<void>[] = [];
+      for (let i: number = start; i < stop; i++) {
+        const one: string = ids[i];
+        if (one.length === 0) {
+          continue;
+        }
+        jobs.push(this.deleteOneRow(store, one).then((): void => {
+          done = done + 1;
+        }).catch((err: Object): void => {
+          if (firstErr === null) {
+            firstErr = err;
+          }
+        }));
+      }
+      await Promise.all(jobs);
+    }
+    if (done === 0 && firstErr !== null) {
+      // 一条都没删掉 ⇒ 当成失败抛出，让 UI 说「移出失败」而不是报「已移出 0 本」
+      throw this.wrap(firstErr as Object, '移出书架失败');
+    }
+    return done;
+  }
+
+  /** 批量删的最小单元：按主键删一行。单独拆出来是为了让上面那批 Promise 各自独立。 */
+  private deleteOneRow(store: relationalStore.RdbStore, id: string): Promise<void> {
+    const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates(TABLE_BOOKSHELF);
+    predicates.equalTo('manga_id', id);
+    return store.delete(predicates).then((): void => {});
+  }
+
   // ---------------------------------------------------------------- 漫画元数据
 
   /** 插入或更新漫画元数据缓存。 */
@@ -129,6 +232,65 @@ export class MangaRepository {
     } catch (err) {
       throw this.wrap(err, '保存漫画信息失败');
     }
+  }
+
+  /**
+   * s125 性能 P05：一次拿回一批 id 的元数据。原先两个调用方（pages/HistoryPage.ets:127 阅读记录、
+   * view/home/HomePage.ets:60 首页「继续阅读」）都在 for 里逐条 await getManga
+   * ⇒ N 条历史 = N 次串行查询往返（每次一趟 RdbPredicates 构造 + ResultSet 开合），
+   *   200 条就是 201 次排队，而且整页数据要等循环跑完才换引用。
+   *
+   * ★ 返回 Map 而不是数组：调用方各自按自己的顺序对齐（历史 = updated_at 倒序），
+   *   Map 取不到 = manga 表没这行 —— 与 getManga 返回 null 完全同一个语义，
+   *   调用方那条「读过但没加书架」的回退分支（bug④ 修法）一字不用改。
+   * ★ 每批 100 个占位符：SQL 变量数有上限（batchInsert 的官方文档也写明参数总量有硬上限，
+   *   SELECT 侧同理），分批而不是赌上限，与 removeManyFromBookshelf 的分批口径一致。
+   * ★ 单批查询失败 ⇒ 返回已拿到的部分、不抛：阅读记录页因为「查不到元数据」而整页报错
+   *   正是 bug④ 的老症状，绝不能在这里复现（页面按各自的回退分支显示 = 少几本书名/封面）。
+   * ★ 刻意不做 LEFT JOIN 版本：listHistory 的「v2 列失败退 v1 列」降级（queryProgress）
+   *   要在 JOIN 里同样保留就得复制一套列集判断，改动面比这次优化本身还大。
+   */
+  async getMangaByIds(ids: string[]): Promise<Map<string, MangaSummary>> {
+    const map: Map<string, MangaSummary> = new Map<string, MangaSummary>();
+    if (ids.length === 0) {
+      return map;
+    }
+    const store: relationalStore.RdbStore = DbHelper.getInstance().getStore();
+    const BATCH: number = 100;
+    for (let start: number = 0; start < ids.length; start += BATCH) {
+      const stop: number = start + BATCH < ids.length ? start + BATCH : ids.length;
+      const marks: string[] = [];
+      const args: relationalStore.ValueType[] = [];
+      for (let i: number = start; i < stop; i++) {
+        const one: string = ids[i];
+        if (one.length === 0 || map.has(one)) {
+          continue;
+        }
+        marks.push('?');
+        args.push(one);
+      }
+      if (marks.length === 0) {
+        continue;
+      }
+      const sql: string = 'SELECT ' + COLS_MANGA.join(',') + ' FROM ' + TABLE_MANGA
+        + ' WHERE manga_id IN (' + marks.join(',') + ')';
+      try {
+        const rs: relationalStore.ResultSet = await store.querySql(sql, args);
+        try {
+          while (rs.goToNextRow()) {
+            const m: MangaSummary = this.rowToManga(rs);
+            map.set(m.id, m);
+          }
+        } finally {
+          rs.close();
+        }
+      } catch (err) {
+        // 只记日志不抛：宁可少几本元数据（调用方有回退），不能让一次 IN 查询失败掀掉整页
+        this.wrap(err, '批量读取漫画信息失败（降级为部分结果）');
+        return map;
+      }
+    }
+    return map;
   }
 
   /** 读缓存中的漫画元数据，未命中返回 null（调用方随后走网络）。 */
@@ -251,26 +413,72 @@ export class MangaRepository {
   // ---------------------------------------------------------------- 章节缓存（附加能力）
 
 
-  /** 覆盖式保存某漫画的章节列表（先删后插，保证顺序与源一致）。 */
+  /**
+   * 覆盖式保存某漫画的章节列表（先删后插，保证顺序与源一致）。
+   *
+   * s125 性能 P06：两条改动，都在「一册几百章」这个量级上才看得出。
+   * ① batchInsert 代替 for 内逐条 insert —— 旧写法每章一趟 IPC + 一次隐式事务
+   *   （每条 insert 自己就是一个自动提交事务），一章一次 fsync。
+   *   ★ 每批 500 行的依据 = 官方硬约束原文「Write 32766 parameters per batch」：
+   *     参数量 = 行数 × 列并集大小 = 500 × 5 = 2500，距 32766 有一倍以上余量；
+   *     现役最大册约 1500 章 ⇒ 实际会切成 3 批。
+   *   ★ batchInsert 官方语义「Returns -1 otherwise / returns immediately upon a failure」
+   *     ⇒ 返回值 -1 是**不抛异常的失败**，必须自己判，否则「静默少一批章节」查都查不出来。
+   * ② 整段包进一个显式事务（beginTransaction/commit/rollBack，均 @since 9、非 deprecated）
+   *   —— 旧写法最坏情况是「delete 成功、第 200 章插入失败」⇒ 这本书的章节列表永久残缺，
+   *     而详情页只有空态可看。有了事务，任何一步失败就整笔回滚，旧列表原样还在。
+   *   ★ 用 RdbStore 上的同步 beginTransaction/commit/rollBack（void 版），不用 @since 14
+   *     的 Transaction.commit()/rollback() Promise 版：那套接口名字是 rollback 小写 b，
+   *     与本仓已经在用的 rollBack 拼写不同，混用容易踩；本仓 SDK 是 API 26，两套都在，
+   *     取与既有代码同一形状的那套。
+   *   ★ commit 单独 catch：SQLite 满（14800029）这类失败发生在 commit 落盘那一刻，
+   *     不接住就会以「缓存章节列表失败」的名义抛出但不回滚 ⇒ 事务悬着影响后续写。
+   *   ★ 事务内不得 await 长任务（持锁），这里只有 delete + 分批 insert，全是本地写。
+   */
   async saveChapters(mangaId: string, chapters: ChapterInfo[]): Promise<void> {
+    const BATCH: number = 500;
+    let store: relationalStore.RdbStore | null = null;
+    let inTx: boolean = false;
     try {
-      const store: relationalStore.RdbStore = DbHelper.getInstance().getStore();
+      store = DbHelper.getInstance().getStore();
+      store.beginTransaction();
+      inTx = true;
       const del: relationalStore.RdbPredicates = new relationalStore.RdbPredicates(TABLE_CHAPTER);
       del.equalTo('manga_id', mangaId);
       await store.delete(del);
       const now: number = Date.now();
-      for (let i = 0; i < chapters.length; i++) {
-        const c: ChapterInfo = chapters[i];
-        const bucket: relationalStore.ValuesBucket = {
-          'chapter_id': c.id,
-          'manga_id': c.mangaId,
-          'title': c.title,
-          'chapter_index': c.index,
-          'updated_at': now
-        };
-        await store.insert(TABLE_CHAPTER, bucket);
+      for (let start: number = 0; start < chapters.length; start += BATCH) {
+        const stop: number = start + BATCH < chapters.length ? start + BATCH : chapters.length;
+        const rows: relationalStore.ValuesBucket[] = [];
+        for (let i: number = start; i < stop; i++) {
+          const c: ChapterInfo = chapters[i];
+          const bucket: relationalStore.ValuesBucket = {
+            'chapter_id': c.id,
+            'manga_id': c.mangaId,
+            'title': c.title,
+            'chapter_index': c.index,
+            'updated_at': now
+          };
+          rows.push(bucket);
+        }
+        const n: number = await store.batchInsert(TABLE_CHAPTER, rows);
+        if (n < 0) {
+          throw new Error('batchInsert 返回 ' + n + '（第 ' + (start + 1) + '-' + stop + ' 章）');
+        }
       }
+      // commit 刻意放在同一个 try 里：SQLite 满（14800029）这类失败是在 commit 落盘那一刻
+      // 才爆的，落在 try 内才会走到下面的 rollBack —— 否则事务悬空，后面每次写都受影响。
+      store.commit();
+      inTx = false;
     } catch (err) {
+      if (inTx && store !== null) {
+        try {
+          store.rollBack();
+        } catch (err3) {
+          // 回滚本身失败只记日志：它改变不了「本次保存失败」这个结论，也不该盖掉原始错误
+          this.wrap(err3, '章节事务回滚失败（附带信息）');
+        }
+      }
       throw this.wrap(err, '缓存章节列表失败');
     }
   }

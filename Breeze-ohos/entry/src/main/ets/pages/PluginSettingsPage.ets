@@ -57,6 +57,7 @@ import { JmMode } from '../data/image/JmDeobfuscate';
 import { bundleCall, bundleUnload, pluginRemoveFile } from '../util/PluginRuntime';
 import { jstr, jbool, jnum, jparse, jobj, jhas, jisEmpty, jstrArr } from '../util/JsonUtil';
 import { cleanDisplayValue, normalizeDisplayKey } from '../util/DisplayValue';
+import { toUserText } from '../util/UserText';
 import { Logger } from '../util/Logger';
 // s37 需求 2（用户 m00774）：本页原本是全仓**唯一**能把插件运行时的 `[stack-hook]` 原文
 // 整段铺满屏的路径（红队 verify_errtext 第 1 条必修）—— loadErr 由 data/source/PluginSettings.ets:333/:338
@@ -1318,7 +1319,11 @@ struct PluginSettingsPage {
       r.root = o;
       const box: ESObject = jobj(o, 'data');
       const msg: string = pickStr(box, o, 'message');
-      r.msg = msg.length > 0 ? msg : ('已执行：' + action.title);
+      // s124 需求 3（用户 m00271）：插件回的 message 会直接 this.toast 上屏 ⇒ 出口过一道面向用户
+      // 清洗（util/UserText.ets）：JSON 壳 / "key": 残渣 / 超长都剪掉，洗空了退回原来那句
+      // '已执行：' + title ⇒ 非 JSON 的干净中文（各插件的能力动作文案实测都是）逐字不变。
+      const fb: string = '已执行：' + action.title;
+      r.msg = msg.length > 0 ? toUserText(msg, fb) : fb;
       return r;
     }).catch((e: Object): RawActionResult => {
       // s37 需求 2：能力动作失败的 r.msg 会直接 this.toast 上屏 ⇒ 同样先记后洗。

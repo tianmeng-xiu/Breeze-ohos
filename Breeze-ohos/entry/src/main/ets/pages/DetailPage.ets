@@ -28,6 +28,7 @@ import { Anim } from '../view/common/Anim';
 // re-ui 二轮（缺陷③）：分组小标题改用共用件，与「更多」页/通用设置页同一规格。
 import { SectionTitle } from '../view/common/SettingsKit';
 import { LoadingView, ErrorView } from '../view/common/StateViews';
+import { SourceCover } from '../view/common/SourceCover';
 import { Logger } from '../util/Logger';
 import { DetailParams } from '../view/detail/DetailParams';
 import { CommentParams } from '../view/detail/CommentParams';
@@ -97,6 +98,18 @@ struct DetailCover {
     }
   }
 
+  /** 图源显示名（默认封面那行小字）；宿主直连或源已卸 ⇒ 空串，只画图形。 */
+  private sourceLabel(): string {
+    if (this.sourceId.length === 0) {
+      return '';
+    }
+    try {
+      return SourceManager.getInstance().nameOf(this.sourceId);
+    } catch (e) {
+      return '';
+    }
+  }
+
   async load(): Promise<void> {
     if (this.url.length === 0) {
       return;
@@ -118,15 +131,16 @@ struct DetailCover {
           .objectFit(ImageFit.Cover)
           .draggable(false)
       } else {
-        Column() {
-          Text('无封面')
-            .fontSize(Type.captionL)
-            .fontColor(Theme.text3(this.isDark))
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(Theme.coverColor(this.isDark))
+        // s124 需求 2（用户 m00271）：原来这格是灰底 + 「无封面」三个字。书架那侧的封面格已换成
+        // 图源默认封面（按源稳定配色），若这里仍是灰块，共享元素转场会「从一张彩色的源封面飞进
+        // 一块灰底」⇒ 两端必须同口径。转场仍挂在下面的容器根上（s30 第 7 条的口径不变），
+        // 这里换的只是容器里的内容。
+        SourceCover({
+          sourceId: this.sourceId,
+          sourceName: this.sourceLabel(),
+          radius: Rad.sm,
+          glyphSize: 28
+        })
       }
     }
     .width('100%')

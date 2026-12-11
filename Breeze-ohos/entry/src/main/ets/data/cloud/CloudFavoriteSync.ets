@@ -361,14 +361,26 @@ export class CloudFavoriteSync {
           if (!jisEmpty(nx)) {
             extern = nx;
           }
+          // s125 性能 P13：在册判定从「逐条 await isInBookshelf」改成本页一次批量查。
+          // 旧写法每条目 = 1 次 SELECT + addToBookshelf 内 2 次写 ⇒ 双重 N+1，云端收藏
+          // 一多就把 180s 总超时（SYNC_TIMEOUT_MS）吃光，表现为「同步转圈转到超时」。
+          // ★ 只按 manga_id 判（bookshelf 主键 = manga_id，跨源同款视为同一条）—— 与 isInBookshelf 同口径。
+          // ★ 批量查失败照抛（不吞）：吞掉会让 res.added 虚高，这里正在写库，宁可报错也不能报错数。
+          const pending: MangaSummary[] = [];
+          const pendingIds: string[] = [];
           for (let i = 0; i < items.length; i++) {
-            const m: MangaSummary = items[i];
-            if (seen.has(m.id)) {
+            const it: MangaSummary = items[i];
+            if (seen.has(it.id)) {
               continue;
             }
-            seen.set(m.id, true);
-            // isInBookshelf 只按 manga_id 判（bookshelf 主键 = manga_id，跨源同款视为同一条）。
-            if (!(await repo.isInBookshelf(m.id))) {
+            seen.set(it.id, true);
+            pending.push(it);
+            pendingIds.push(it.id);
+          }
+          const existed: Map<string, boolean> = await repo.bookshelfIdsAmong(pendingIds);
+          for (let i = 0; i < pending.length; i++) {
+            const m: MangaSummary = pending[i];
+            if (existed.get(m.id) === undefined) {
               res.added += 1;
             }
             await repo.addToBookshelf(m);

@@ -1,6 +1,6 @@
 /**
  * 职责：T3 阅读记录页（二级路由页）—— 按最近阅读时间倒序列出读过的漫画，点一下回到上次的进度。
- * 依赖：view/common/BreezeTopBar、Theme、StateViews；data/db/MangaRepository（listHistory + getManga）；
+ * 依赖：view/common/BreezeTopBar、Theme、StateViews；data/db/MangaRepository（listHistory + getMangaByIds）；
  *      view/detail/DetailParams（点条目先进详情页，与发现页/书架/搜索页同口径）。
  * 入口：pages/Index「更多」→ MinePage「阅读记录」→ router.pushUrl('pages/HistoryPage')。
  *
@@ -121,10 +121,19 @@ struct HistoryPage {
     try {
       const repo: MangaRepository = MangaRepository.getInstance();
       const history: ReadProgress[] = await repo.listHistory();
+      // s125 性能 P05：元数据一次批量取（原先这里是 for 内逐条 await getManga
+      // ⇒ N 条记录 = N 次串行查询往返）。★顺序仍由 history 决定：Map 只负责「按 id 查」，
+      // 出表顺序照旧是 listHistory 的 updated_at 倒序，排序语义一字未动。
+      const ids: string[] = [];
+      for (let i = 0; i < history.length; i++) {
+        ids.push(history[i].mangaId);
+      }
+      const meta: Map<string, MangaSummary> = await repo.getMangaByIds(ids);
       const out: HistoryEntry[] = [];
       for (let i = 0; i < history.length; i++) {
         const p: ReadProgress = history[i];
-        const m: MangaSummary | null = await repo.getManga(p.mangaId);
+        const found: MangaSummary | undefined = meta.get(p.mangaId);
+        const m: MangaSummary | null = found === undefined ? null : found;
         const e = new HistoryEntry();
         e.mangaId = p.mangaId;
         e.page = p.page;

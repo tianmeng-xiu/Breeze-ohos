@@ -46,10 +46,26 @@ export struct BreezeTopBar {
    * 打开后实底档底色从 cardColor 换成页面底色 Theme.background，与页面根容器同一个令牌
    * ⇒ 顶栏与下方不再「一白一灰」两块皮。
    * 默认 false = 其余页面行为逐字节不变（本轮口径 = 只统一搜索页，不动全局顶栏）。
-   * 影响面：只有显式传 true 的调用点会变；本仓现九个 BreezeTopBar 调用点里只有 SearchPage 传。
+   * 影响面：只有显式传 true 的调用点会变。
+   * ★s127（用户 m00271 批次回传缺陷②「未打开管理界面、书架本身向下滑时页面上方和书架本身颜色
+   * 不一样」）后**本仓 13 个调用点已全部传 true**（实测 grep `BreezeTopBar({` = 13）：另外 12 枚路由页
+   * 按 s11 裁定本就传，最后漏传的一枚就是 pages/Index.ets（三个一级页所在的路由根页）⇒ 一级页滚动过
+   * 斜坡后顶栏切实底 cardColor（浅色档纯白）压在 Theme.background（浅色档浅灰）的页面根上 = 一条白带。
+   * 现在全应用实底档同源，
+   * 本 Prop 事实上恒真；保留开关是为了「万一将来要退回传统浮起顶栏」还留一条路。
    * 与 R6 无冲突：只替换实底档的取值，玻璃档仍走 systemMaterial 那条路。
    */
   @Prop flatBackground: boolean = false;
+  /**
+   * s126 缺陷①（用户 m00870「长按进管理态后，管理条上下都比它本身更白，脱节；向下滚动后才恢复一致」）：
+   * 打开后**强制走实底档**，即使滚动进度 < 0.5 也不再上玻璃材质。
+   * 根因：未滚动时本顶栏是「透明 + THIN 磨砂」（useGlass 那条路），而它下面贴的那条管理态操作条
+   * 是自己的不透明实底 ⇒ 顶部出现「磨砂一段 + 实底一段」两块皮；滚起来后本顶栏切到实底
+   * ⇒ 两段同色 ⇒ 「滚动后才一致」。要消除脱节，管理态期间必须由本组件给出**不透明的页面底色**
+   * （= flatBackground + forceSolid 两个开关同时打开），而不是靠材质透底。
+   * 默认 false = 其余页面/其余状态逐字节不变（只有显式传 true 的调用点受影响）。
+   */
+  @Prop forceSolid: boolean = false;
   /** 返回回调（默认 router.back 由调用方决定） */
   onBack: () => void = () => {};
   /** 右侧动作回调 */
@@ -101,6 +117,11 @@ export struct BreezeTopBar {
    * 滚起来后切实底，保证长列表在顶栏下的文字可读。
    */
   private useGlass(): boolean {
+    // s126 缺陷①：forceSolid 打开 = 管理态这类「顶栏下面还贴一条自绘操作条」的场景，
+    // 材质透底会让两段底色不同源 ⇒ 直接钉死实底档（滚动前后都不跳）。
+    if (this.forceSolid) {
+      return false;
+    }
     return SurfaceMaterial.hasMaterial() && this.p() < 0.5;
   }
 

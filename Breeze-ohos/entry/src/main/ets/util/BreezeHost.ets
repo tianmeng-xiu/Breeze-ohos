@@ -21,6 +21,7 @@ import { promptAction } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
 import { jstr, jnum, jhas } from './JsonUtil';
 import { Logger } from './Logger';
+import { toUserText } from './UserText';
 import { HostCallback } from './PluginRuntime';
 
 /** 宿主回调注册所需的最小原生表面（registerAll 收适配器对象，回包也经它走；属性形态便于对象字面量实现）。 */
@@ -250,6 +251,12 @@ export class BreezeHost {
    *  A. 上游 ABI §2 形态：args[1] = {message,title?,level?,seconds?}（对象）。
    *  B. 我方 v0.0.2 载荷形态：args[1] = 字符串 message，args[2] = {duration|seconds?,level?}。
    * 真实上游 Flutter 桥两种都有先例，宿主侧宽容接，两种都弹真 toast（真机可见证据）。
+   *
+   * s124 需求 3（用户 m00271「不要显示 {} 的技术信息，只需要显示面向用户的信息」）：
+   *  - 上屏前一律过 toUserText（util/UserText.ets）：插件把整包 options 当字符串传来（形态 B 误接）
+   *    屏上就是 `{"message":"…","level":"success"}`；这条把 JSON 壳/键值对残渣剪掉并限长。
+   *  - '[ERROR] ' 这种给开发者看的前缀**不再上屏**：level 只用来决定兜底句（error ⇒ 失败口吻，
+   *    warning ⇒ 提醒口吻，其余 ⇒ 完成口吻），原始串整条进日志（Logger.w），排查照样看得全。
    */
   private static showToast(args: ESObject[]): void {
     const a1: ESObject = args.length > 1 ? args[1] : null;
@@ -275,11 +282,20 @@ export class BreezeHost {
     } else {
       throw new Error('flutter.showToast: args[1] must be options object or message string');
     }
-    if (level === 'error') {
-      message = '[ERROR] ' + message;
-    }
     if (message.length === 0) {
       throw new Error('flutter.showToast: message/title both empty');
+    }
+    // s124 需求 3：level ⇒ 兜底句（洗空了也有面向用户的一句），不再拼 '[ERROR] ' 技术前缀。
+    let fb: string = '操作已完成';
+    if (level === 'error') {
+      fb = '操作未完成，请稍后重试';
+    } else if (level === 'warning') {
+      fb = '操作未完成';
+    }
+    const shown: string = toUserText(message, fb);
+    if (shown !== message) {
+      // 原文只进日志：清洗必然丢信息，日志里保留全量才查得动插件问题
+      Logger.w('flutter.showToast 原文已清洗后上屏：' + message);
     }
     // seconds（上游 Flutter 语义，秒）→ duration 毫秒，钳到 [0.5s, 30s]。
     let dur: number = Math.round(seconds * 1000);
@@ -289,7 +305,7 @@ export class BreezeHost {
     if (dur > 30000) {
       dur = 30000;
     }
-    const opts: promptAction.ShowToastOptions = { message: message, duration: dur };
+    const opts: promptAction.ShowToastOptions = { message: shown, duration: dur };
     promptAction.showToast(opts);
   }
 

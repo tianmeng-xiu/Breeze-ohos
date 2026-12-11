@@ -413,4 +413,17 @@ export class AppKeys {
    * 0 = 顶栏完全透明无分隔线；1 = 实底 + 0.5 分隔线。
    */
   static readonly topBarProgress: string = 'topBarProgress';
+  /**
+   * s126（用户 m00870 缺陷①②）：书架管理态的跨组件口径。**唯一写入方 = BookshelfPage**，
+   * 读方 = pages/Index.ets（① 顶栏在管理态期间强制实底，不再走透明材质；② 返回手势归谁）。
+   * 为什么不把 `editing` 本身搬进 AppStorage：@StorageProp 是「外部→组件」单向，
+   * 组件内写回不会回传，@StorageLink 本仓零先例 ⇒ 沿用本仓既有的「@StorageProp + @Watch 信号」
+   * 套路（同 shelfRevision / cacheRevision / readerRetryKey），只是方向反过来用。
+   */
+  static readonly shelfManaging: string = 'shelfManaging';
+  /**
+   * s126 缺陷②：外部（Index 的 onBackPress）请求退出管理态的**自增信号**。
+   * 用自增数而不是布尔：连续两次「返回退管理态」之间没有复位窗口，布尔会在第二次失效。
+   */
+  static readonly shelfManageExitReq: string = 'shelfManageExitReq';
 }

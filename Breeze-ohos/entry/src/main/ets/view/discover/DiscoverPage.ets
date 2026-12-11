@@ -35,6 +35,12 @@ export struct DiscoverPage {
 
   /** C6-①：纵向榜单 List 绑 scroller（List.onDidScroll 只给每帧增量，需读累计偏移） */
   private listScroller: Scroller = new Scroller();
+  /**
+   * s125 性能 P12：首屏榜单那个 180ms 延迟的定时器句柄（-1 = 无挂起）。
+   * 为什么必须是字段而不是就地 setTimeout：本组件是 TabContent 子组件、随首页一起创建，
+   * 用户可能在 180ms 内退出应用；回调落在已销毁组件上会白跑一次网络 + 一次无效 @State 换引用。
+   */
+  private popularTimer: number = -1;
 
   @StorageProp('isDark') isDark: boolean = false;
   /**
@@ -121,9 +127,22 @@ export struct DiscoverPage {
     // ArkUI 的 transition **不对组件首次挂载生效** ⇒ 首屏 List 首次插入是硬切。
     // 这里让内容区在首帧后延迟挂载（先渲染 LoadingView），List 的插入就变成「状态变化引起的挂载」，
     // 从而真正播放淡入上浮；同时覆盖切图源 / epoch 换源 / 重试几条路径。
-    setTimeout((): void => {
+    // s125 性能 P12：存句柄，aboutToDisappear 里 clear。这 180ms 窗口里用户完全可能已经
+    // 切走页签或退出应用，届时回调仍会跑一次 loadPopular() ⇒ 对一个已销毁组件换引用
+    // @State（轻则一条无效渲染 + 一次无谓网络请求，重则框架报「组件已销毁」）。
+    // 本组件是 TabContent 子组件、aboutToAppear 只跑一次（见文件头），所以句柄只需一枚。
+    this.popularTimer = setTimeout((): void => {
+      this.popularTimer = -1;
       this.loadPopular();
     }, 180);
+  }
+
+  aboutToDisappear(): void {
+    // s125 P12：唯一的挂起定时器就那一枚 180ms 的榜单延迟；-1 = 已经跑过了。
+    if (this.popularTimer !== -1) {
+      clearTimeout(this.popularTimer);
+      this.popularTimer = -1;
+    }
   }
 
   /**

@@ -121,14 +121,26 @@ export default class EntryAbility extends UIAbility {
       this.applySystemBar(win);
       this.syncAvoidArea(win);
 
-      win.on('avoidAreaChange', (data: window.AvoidAreaOptions) => {
+      // s125 性能 P11：回调提成命名字段，为的是 onWindowStageDestroy 里能 off 掉。
+      // 旧写法两枚都是匿名箭头 ⇒ 想摘也摘不掉（window.off(type, callback) 要按引用匹配，
+      // 官方签名 off(type: 'avoidAreaChange', callback?: Callback<AvoidAreaOptions>)）。
+      // 后果不是「泄漏内存」这么轻：窗口事件回调是**窗口侧持有的强引用**，UIAbility 在
+      // 窗口销毁后仍可能被一次 avoidArea 变化唤起（折叠屏展开、状态栏高度变化、导航条切换），
+      // 而那时 this.mainWindow 已置 null、页面已销毁 ⇒ 回调里 syncAvoidArea 往 AppStorage
+      // 写值 = 给一个没有观察者的键反复写入。全仓 .off( 之前只有 ReaderView.ets:2452 一处。
+      // 局部量先接住再双写：既交给 on()，也存进字段留给 off()（off 按引用匹配）。
+      const avoidCb: (data: window.AvoidAreaOptions) => void = (data: window.AvoidAreaOptions): void => {
         hilog.info(DOMAIN, TAG, 'avoidAreaChange type=%{public}d', data.type as number);
         this.syncAvoidArea(win);
-      });
+      };
+      this.avoidListener = avoidCb;
+      win.on('avoidAreaChange', avoidCb);
 
-      win.on('windowSizeChange', () => {
+      const sizeCb: () => void = (): void => {
         this.syncAvoidArea(win);
-      });
+      };
+      this.sizeListener = sizeCb;
+      win.on('windowSizeChange', sizeCb);
     } catch (e) {
       const err = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'window init failed: %{public}s', err.message);
@@ -148,7 +160,31 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  /** 'avoidAreaChange' 的命名回调（s125 P11：只有命名引用才摘得掉，见注册处注释）。 */
+  private avoidListener: ((data: window.AvoidAreaOptions) => void) | null = null;
+  /** 'windowSizeChange' 的命名回调。 */
+  private sizeListener: (() => void) | null = null;
+
   onWindowStageDestroy(): void {
+    // s125 P11：先 off 再丢引用。回调为 null 说明窗口初始化那一段压根没跑到（catch 分支），
+    // 那就没什么可摘的；off 本身按引用匹配，传错引用只会是「没摘掉」而不会抛。
+    if (this.mainWindow !== null) {
+      try {
+        const avoidCb: ((data: window.AvoidAreaOptions) => void) | null = this.avoidListener;
+        if (avoidCb !== null) {
+          this.mainWindow.off('avoidAreaChange', avoidCb);
+        }
+        const sizeCb: (() => void) | null = this.sizeListener;
+        if (sizeCb !== null) {
+          this.mainWindow.off('windowSizeChange', sizeCb);
+        }
+      } catch (e) {
+        const err = e as BusinessError;
+        hilog.warn(DOMAIN, TAG, 'window off failed: %{public}s', err.message);
+      }
+    }
+    this.avoidListener = null;
+    this.sizeListener = null;
     this.mainWindow = null;
   }
 
