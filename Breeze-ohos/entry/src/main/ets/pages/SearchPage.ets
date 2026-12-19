@@ -198,6 +198,69 @@ function capFailures(s: string, cap: number): string {
 }
 
 /**
+ * s130（用户 2026-12-15 report：「部分搜索页部分报错信息可能重复两边搜索失败等相同内容」）：
+ * 本页上屏文案自己带的前缀词。源层抛错时也用同一批词打头 ——
+ * data/source/MangadexSource.ets 的 wrap(err, '搜索失败') 是**裸前缀 + 全角冒号**，
+ * 不带 util/ErrText.ets WRAP_HEAD_RE 要求的那对全角括号 ⇒ 那条剥壳规则对它完全失效；
+ * data/source/PluginSourceAdapter.ets:381 的「动作（路径）：原因」外壳虽能被剥掉，
+ * 剥完剩下的插件原文自己也可能再以「搜索失败：」打头 ⇒ 剩下的仍是回声。
+ * 于是全失败 ErrorView 拼出「搜索失败：MangaDex：搜索失败：返回内容不是合法 JSON」，
+ * 同一条「搜索失败」在一行里出现两遍 = 用户报的现象。
+ * 词表只收**本页真的会拼出去**的那两句：够短、够确定，才不会误伤源自己的首句
+ * （bika 的「登录失败，已重试 3 次: …」、jm-comic 的「请求失败 (403)」首段既不是这两句，
+ * 后面跟的也是逗号/空格而非冒号 ⇒ 天然不命中）。
+ */
+const FAIL_HEAD_WORDS: string[] = ['部分源失败', '搜索失败'];
+
+/**
+ * 剥掉一次串首的动作壳：词 + 全/半角冒号 + 冒号两侧空白。
+ * 只认串首，不做全文替换 —— 「网络不稳定：搜索失败次数过多」这类句中命中不该动。
+ * 剥完为空（源抛的就是裸一句「搜索失败」）时返回原句，宁可重复也不留空串。
+ */
+function dropHeadEcho(s: string, head: string): string {
+  if (s.length <= head.length || s.slice(0, head.length) !== head) {
+    return s;
+  }
+  const sep: string = s.charAt(head.length);
+  if (sep !== '：' && sep !== ':') {
+    return s;
+  }
+  // 用 charCode 判空白：半角空格 32 / 制表 9 / 全角空格 12288（不写转义字符，免得跨工具时被吃掉）
+  let i: number = head.length + 1;
+  while (i < s.length) {
+    const c: number = s.charCodeAt(i);
+    if (c !== 32 && c !== 9 && c !== 12288) {
+      break;
+    }
+    i++;
+  }
+  const rest: string = s.slice(i);
+  return rest.length > 0 ? rest : s;
+}
+
+/**
+ * 反复剥到稳定：外壳可能是嵌套的（内置源 wrap 套插件 wrap）。
+ * 上限 = 词表长度 + 2，且任一轮没再剥掉任何东西就停 ⇒ 不会死循环，也不会误吃正文。
+ * 只用在**上屏与分组之前**：SourcePaging.err 与诊断日志保留源原始文案（取证口径不变 ——
+ * 原始错误必须至少落一处日志，见 §111 那条纪律）。
+ */
+function cleanReason(reason: string): string {
+  let cur: string = reason;
+  const maxRounds: number = FAIL_HEAD_WORDS.length + 2;
+  for (let r = 0; r < maxRounds; r++) {
+    let next: string = cur;
+    for (let i = 0; i < FAIL_HEAD_WORDS.length; i++) {
+      next = dropHeadEcho(next, FAIL_HEAD_WORDS[i]);
+    }
+    if (next === cur) {
+      return cur;
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+/**
  * s33 需求 2：每个源各自的翻页状态。
  * ★ 为什么按源存而不是全局存一个页码：聚合搜索是 N 个源拼成一列（doSearch 并发聚合），
  *   各源页数与游标互不相干，全局页码会让第二页只有「最后一个源」在推进、其余源重复第 1 页。
@@ -776,7 +839,10 @@ struct SearchPage {
     for (let i = 0; i < this.pagings.length; i++) {
       const p: SourcePaging = this.pagings[i];
       if (p.failed && p.err.length > 0) {
-        rs.push(namedReason(p.name, p.err));
+        // s130：先剥回声再分组。groupReasons 的分组口径是「上屏文案逐字相同」，
+        // 清洗必须排在分组之前 —— 否则 `搜索失败：X` 与 `X` 算两种原因，
+        // 一行里既重复文案又重复计数。
+        rs.push(namedReason(p.name, cleanReason(p.err)));
       }
     }
     if (rs.length === 0) {
@@ -937,7 +1003,8 @@ struct SearchPage {
         // 全失败 ⇒ ErrorView，文案带失败源（s39：同因先归并再截断，防爆行）
         const rs: NamedReason[] = [];
         for (let i = 0; i < fails.length; i++) {
-          rs.push(namedReason(fails[i].name, fails[i].err));
+          // s130：同 partialBanner —— 这一支就是用户看到「搜索失败」两遍的那块 ErrorView。
+          rs.push(namedReason(fails[i].name, cleanReason(fails[i].err)));
         }
         const j: string = groupReasons(rs);
         this.animContent((): void => {
