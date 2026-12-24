@@ -1835,10 +1835,11 @@ struct ReaderPageImage {
         // 等价，留 Contain 更保险 —— 万一某次行高算错只是上下留细边，不会出现拉伸变形
         .objectFit(ImageFit.Contain)
         .draggable(false)
-        // scan-fix(动画 P0 轮): 页图显现淡入——与书架/发现页同口径(ContentTransitionEffect.OPACITY)。
-        // 这里是全站最高频的图片显现路径,旧写法硬切且与书架(:525)/发现页(fade:true)口径不一。
-        // 骨架几何零变化(见 Skeleton 注释「位图到达时几何零变化」),淡入不会引入跳动。
-        .contentTransition(ContentTransitionEffect.OPACITY)
+        // 真机反馈(2026-12-24):纵向档「从上向下翻页切到下一页闪一下」。根因 = 动画 P0 轮曾给
+        // 本页图加 ContentTransitionEffect.OPACITY 淡入;纵向档 LazyForEach 复用组件重绑新页
+        // (pm 旧→新 = Image 内容变化)时,内容转场会在切页瞬间做「旧页图→新页图」交叉淡化 = 闪。
+        // 横向档邻页是独立 Swiper 子组件、翻页不重绑,故只在纵向暴露。用户拍板不要这个动画 ⇒
+        // 恢复硬切(书架/发现页列表卡片的 fade 保留,那里无整页重绑路径)。
     } else {
       // 没位图：浅色骨架块（加载中）或骨架块加「点按重试」文案（失败）。
       // 「点按重试」的可见文案画在这里，事件入口 = 本组件自己的屏中热区（s27 下沉后的 TapLayer
