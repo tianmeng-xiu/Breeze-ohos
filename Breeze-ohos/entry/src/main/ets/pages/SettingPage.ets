@@ -290,6 +290,8 @@ struct SettingPage {
       this.tapToScroll = e;
       this.toast(e ? '放大后点按改为平移画面' : '放大后点按仍为翻页');
     } catch (err) {
+      // scan-fix(C19) 记录:写库失败时 Toggle 视觉与落盘值不一致(标量快照无法用状态回拨)——
+      // 根治见 SwitchRow 调用点警示注释(转 @Component+@Prop);这里保持 toast 现状。
       this.toast('保存失败：' + (err as Error).message);
     }
   }
@@ -727,7 +729,7 @@ struct SettingPage {
                       ? Theme.brandOf(this.isDark) : Theme.fillColor(this.isDark))
                     .borderRadius(Rad.sm)
                     .margin({ right: idx === ThemeModeLabels.ALL.length - 1 ? 0 : Gap.sm })
-                    // re-ui 二轮（缺陷④）：选中档切换走官方弹簧曲线（0.22s）——
+                    // re-ui 二轮（缺陷④）：选中档切换走官方弹簧曲线（200ms，Anim.topBarFade 令牌；scan-fix：旧注释写 0.22s 与实际值背离）——
                     // 三档互斥选择是本页唯一的"状态跳变"，硬切最刺眼。
                     .animation({ duration: Anim.topBarFade, curve: Anim.curveTabSwitch() })
                     .clickEffect({ level: ClickEffectLevel.LIGHT })
@@ -789,6 +791,11 @@ struct SettingPage {
 
             this.SectionCard('阅读器手势')
             Column() {
+              // scan-fix(C19) 警示:第三实参是 @Builder 标量快照——Toggle 当前唯一写者是它自己,
+              // 故暂无可见故障;将来若「加一条别处改 tapToScroll 的路径」,这一行会定格
+              // (s127/BUG4 同款陷阱),届时必须转独立 @Component+@Prop。
+              // 已知小疵:onToggleTap 写库失败只 toast,Toggle 视觉停在翻后位(与落盘值不符,
+              // 重进页面才自愈)——根治同样依赖上面的 @Component 化;评估 P3 潜伏,本轮不扩大。
               this.SwitchRow('放大后点按平移',
                 '开启后，图片放大时点左/右侧改为平移画面；未放大时仍按方向翻页',
                 this.tapToScroll)

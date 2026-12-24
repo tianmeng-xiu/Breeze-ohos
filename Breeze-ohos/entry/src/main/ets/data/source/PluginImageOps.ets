@@ -50,6 +50,9 @@ export class PluginImageOps implements PluginImageChannel {
   invalidate(sourceId: string): void {
     this.adapters.delete(sourceId);
     this.modes.clear();
+    // scan-fix(P3-7): jmProbe（isJm 探测记忆，按 uuid 键）旧写法只增不删——插件更新后
+    // 若新版本改了 isJm 行为，探测结果不刷新；与 modes 同策整表清（代价 = 多一次探测）。
+    this.jmProbe.clear();
   }
 
   private adapterFor(sourceId: string): PluginSourceAdapter | null {

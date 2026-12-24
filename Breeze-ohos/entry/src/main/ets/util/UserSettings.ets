@@ -14,8 +14,11 @@
  * 差异说明：上游没有 UA 与 Cookie 设置项（lib/config 内 grep userAgent、cookie 零命中），
  *          这两项属我方自定范围；阅读方向对齐上游 reverseHorizontalPageTurn 的行为。
  *          上游 tapPageTurnInWebtoon 依赖纵向滚动模式（我方 T4 未落地），同一语义在横向模式下
- *          没有消费点；我方把它定成「放大后点按 = 平移一屏」：现在缩放最高 4 倍却没有平移手势，
- *          放大后只能看到中间一块，这个键顺手把那个缺陷补掉，且语义与键名字面一致。
+ *          没有消费点；我方把它定成「放大后点按 = 平移一屏」：现在缩放最高 4 倍却没有连续平移手势，
+ *          这个键把点按映射成**横向**平移。
+ *          ★scan-fix(C9) 口径更正：本键只补**横轴**——ReaderView 的 tapSide 只写 offsetX，
+ *          offsetY 的全部写点都是归零/钳位（无任何输入路径），放大后纵向视野仍是中间一块；
+ *          旧注释「把放大后只能看到中间一块这个缺陷补掉」对纵轴不成立，纵向平移属未落地功能。
  */
 import { PreferenceStore, PrefKeys } from '../data/kv/PreferenceStore';
 import { HttpClient, DEFAULT_UA } from '../data/net/HttpClient';

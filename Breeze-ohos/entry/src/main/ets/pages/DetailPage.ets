@@ -69,12 +69,21 @@ struct DetailCover {
    * 不抛异常也不留日志（阅读器上的同款缺陷就是那条黑区）。
    */
   private held: image.PixelMap | undefined = undefined;
+  /**
+   * scan-fix(L1/L2)：存活闸门 + 载入世代——销毁/换 url 后的迟到回包不进持有账本
+   * （retain 无对应 unpin ⇒ 永久 pin 住）；换 url 后旧链不得盖新链。
+   */
+  private alive: boolean = false;
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.alive = true;
     this.load();
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
+    this.loadSeq = this.loadSeq + 1;
     this.setShown(undefined);
   }
 
@@ -85,6 +94,10 @@ struct DetailCover {
 
   /** 挂载/摘除唯一入口：retain 在前、unpin 在后，再把值喂给 @State。 */
   private setShown(next: image.PixelMap | undefined): void {
+    // scan-fix(L2)：同实例短路（单飞合流同枚 PixelMap 双 retain ⇒ 计数卡 2 不回落）。
+    if (next !== undefined && next === this.held) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.held;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -114,8 +127,14 @@ struct DetailCover {
     if (this.url.length === 0) {
       return;
     }
+    const seq: number = this.loadSeq + 1;
+    this.loadSeq = seq;
     try {
       const map: image.PixelMap = await ImageCache.getInstance().loadCover(this.url, this.sourceId);
+      // scan-fix(L1)：销毁后/已被新链取代的迟到回包不接（不 retain，交缓存 LRU 释放）
+      if (!this.alive || seq !== this.loadSeq) {
+        return;
+      }
       this.setShown(map);
     } catch (e) {
       this.setShown(undefined);
@@ -256,6 +275,12 @@ struct DetailPage {
   @State coverPm: image.PixelMap | undefined = undefined;
   /** s21 黑区修法：封面持有账本（同 DetailCover.held 口径）。 */
   private heldCover: image.PixelMap | undefined = undefined;
+  /**
+   * scan-fix(L1/L2)：页级封面的存活闸门 + 世代——loadCover 是 fire-and-forget 的 .then，
+   * 页面销毁后迟到的回包不得再 retain（同 DetailCover 的纪律）。
+   */
+  private alive: boolean = false;
+  private coverSeq: number = 0;
 
   /** 简介是否展开 */
   @State descExpanded: boolean = false;
@@ -280,12 +305,19 @@ struct DetailPage {
   @State busy: string = '';
 
   aboutToDisappear(): void {
+    // scan-fix(L1)：先关存活闸并抬世代，在途 loadCover 的迟到回包从此不进持有账本
+    this.alive = false;
+    this.coverSeq = this.coverSeq + 1;
     // s21 黑区修法：离开页面归还封面持有，否则 pinLive 只涨不落
     this.setCover(undefined);
   }
 
   /** 封面挂载/摘除唯一入口（同 setShown 口径，本类字段叫 coverPm）。 */
   private setCover(next: image.PixelMap | undefined): void {
+    // scan-fix(L2)：同实例短路（重复 retain 会让持有计数只增不减）。
+    if (next !== undefined && next === this.heldCover) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.heldCover;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -300,6 +332,7 @@ struct DetailPage {
   }
 
   aboutToAppear(): void {
+    this.alive = true;
     try {
       const raw: Object = router.getParams();
       if (raw instanceof DetailParams) {
@@ -320,7 +353,7 @@ struct DetailPage {
 
   private toast(msg: string): void {
     try {
-      promptAction.showToast({ message: msg, duration: 2200 });
+      promptAction.showToast({ message: msg, duration: 2000 });
     } catch (e) {
       Logger.i('toast 失败：' + msg);
     }
@@ -492,8 +525,14 @@ struct DetailPage {
       return;
     }
     // s116fix 修①：这一发同样要带图源 id（理由见 DetailCover.sourceId 的注释）。
+    const seq: number = this.coverSeq + 1;
+    this.coverSeq = seq;
     ImageCache.getInstance().loadCover(m.coverUrl, m.sourceId)
       .then((pm: image.PixelMap): void => {
+        // scan-fix(L1)：页面销毁后迟到的回包不接（不 retain，交缓存 LRU 释放）
+        if (!this.alive || seq !== this.coverSeq) {
+          return;
+        }
         this.setCover(pm);
       })
       .catch((_e: Object): void => {
@@ -1019,10 +1058,12 @@ struct DetailPage {
                   .fontSize(Type.bodyM)
                   .fontColor(Theme.brandOf(this.isDark))
                   .margin({ top: 8 })
+                  .accessibilityText(this.descExpanded ? '收起简介' : '展开简介')
                   .onClick(() => {
-                    Anim.to((): void => {
-                      this.descExpanded = !this.descExpanded;
-                    }, Anim.contentIn, Anim.curveEaseOut());
+                    // scan-fix(动画 P0 轮): 拆除装饰性 Anim.to 包裹——maxLines 与按钮文案都
+                    // 不是可动画属性,包裹产生不了任何动画、只制造「应该有动画」的错觉。
+                    // 诚实硬切;要做成动画得换 translate+clip(属新效果,留待真机 A/B 的轮次)。
+                    this.descExpanded = !this.descExpanded;
                   })
               }
               .width('100%')
@@ -1102,6 +1143,8 @@ struct DetailPage {
                     .width('100%')
                     .textAlign(TextAlign.Center)
                     .padding({ top: 12, bottom: 4 })
+                    // a11y: 与简介档同口径,可见文案「收起」脱离上下文不知收什么,读屏名补对象
+                    .accessibilityText(this.chapterExpanded ? '收起章节' : '展开章节')
                     .onClick(() => {
                       Anim.to((): void => {
                         this.chapterExpanded = !this.chapterExpanded;

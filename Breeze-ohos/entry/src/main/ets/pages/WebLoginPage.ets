@@ -357,6 +357,10 @@ struct WebLoginPage {
       if (sig === this.lastSig && src !== SRC_MANUAL) {
         // 同一批键名已经回传过一次且没成功（例如插件拒了）：不每 5 秒重复写插件存储，
         // 等键名集合变化（新凭据下发）或用户手点再试
+        // scan-fix(C1)：早退前必须复位 inflight——「插件没有响应」那支(pushCookie 的 jisEmpty
+        // 档)不清 lastSig，这里若留着 inflight=true，后续节拍与手动点击全被 :330 的闸门吞掉
+        // （按钮看起来可点、点了没反应，逃生门死亡，只能杀页重进）。
+        this.inflight = false;
         return;
       }
       this.lastSig = sig;
@@ -391,6 +395,12 @@ struct WebLoginPage {
     env.value = raw;
     const args: string = JSON.stringify([env]);
     bundleCall(this.uuid, this.target, args).then((raw2: string): void => {
+      // scan-fix(C2)：页面销毁后的迟到回包不得再动状态、更不得新排 closeTimer——
+      // aboutToDisappear 只清「当时已存在」的定时器，这里新排的那发到点时页面已出栈，
+      // router.back 会多弹掉下一层(设置页)。finished 已由 aboutToDisappear 置位，语义现成。
+      if (this.finished) {
+        return;
+      }
       this.probing = false;
       this.inflight = false;
       const r: ESObject = jparse(raw2);
@@ -441,6 +451,10 @@ struct WebLoginPage {
         router.back();
       }, CLOSE_DELAY_MS);
     }).catch((e: Error): void => {
+      // scan-fix(C2)：同 .then 的销毁闸门（失败档只写状态不排定时器，但写已销毁页的状态同样无意义）
+      if (this.finished) {
+        return;
+      }
       this.probing = false;
       this.inflight = false;
       this.status = ST_FAILED;

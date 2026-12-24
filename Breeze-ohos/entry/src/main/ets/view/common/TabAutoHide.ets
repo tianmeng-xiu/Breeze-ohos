@@ -276,6 +276,9 @@ export class TabAutoHide {
         }
       } else if (TabAutoHide.native !== null) {
         const y: number = visible ? 0 : TabAutoHide.hideVp;
+        // 已知限制(scan-fix 评估注记,刻意不改):兜底档走框架 TabsController 的**命令式** setter,
+        // 不经状态绑定 ⇒ Anim.to/animateTo 包不住它,收起/展开是瞬移。HDS 档(真机主路径)有框架
+        // SCROLL_ANIMATION;要救兜底档得把位移改成状态驱动绑定(行为重构),留待真机可验的轮次。
         TabAutoHide.native.setTabBarTranslate({ y: y, z: 0 });
         TabAutoHide.native.setTabBarOpacity(visible ? 1 : 0);
       } else {

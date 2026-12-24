@@ -427,6 +427,58 @@ struct PluginQualityRow {
 }
 
 /**
+ * scan-fix(C6)：「图片反混淆」行的独立 @Component（与 PluginQualityRow / BUG4 同款）。
+ * 旧写法把 @State jmLabel 拼进字符串经 ManageRow 的 @Builder 标量入参传入 = 一次性快照，
+ * 改档成功后行内「当前：…」定格在进页时的档位，与 toast 宣布互相矛盾（同文件 :374-379
+ * 自述纪律下的漏网）。subText 是父层 build 里读 @State jmLabel 的表达式 ⇒ @Prop 随状态刷新。
+ */
+@Component
+struct PluginJmRow {
+  @StorageProp('isDark') isDark: boolean = false;
+  /** 副标题：固定说明 + 当前档位（外层 jmLabel 现算） */
+  @Prop subText: string = '';
+  onTap: () => void = () => {};
+
+  build() {
+    Row() {
+      Column() {
+        Text('图片反混淆')
+          .fontSize(Type.subtitleM)
+          .fontWeight(Type.subtitleMWeight)
+          .fontColor(Theme.text1(this.isDark))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+        if (this.subText.length > 0) {
+          Text(this.subText)
+            .fontSize(Type.bodyS)
+            .fontColor(Theme.text3(this.isDark))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .lineHeight(18)
+            .margin({ top: Gap.xs })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(Dim.iconSm)
+        .fontColor([Theme.text3(this.isDark)])
+    }
+    .width('100%')
+    .constraintSize({ minHeight: Dim.menuItemH })
+    .padding({ top: 10, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT })
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
+/**
  * s17 第 2 条：登录卡那一行的独立 @Component（此前是 this.ManageRow(...)，形参按值快照 ⇒
  * 登录态变了样不重绘，本项目已三处实证；同文件的 PluginVersionRow / PluginUserInfoRow 就是先例）。
  *
@@ -899,7 +951,7 @@ struct PluginSettingsPage {
 
   private toast(msg: string): void {
     try {
-      promptAction.showToast({ message: msg, duration: 2200 });
+      promptAction.showToast({ message: msg, duration: 2000 });
     } catch (e) {
       Logger.i('toast 失败：' + msg);
     }
@@ -2376,11 +2428,15 @@ struct PluginSettingsPage {
                 PluginVersionRow({
                   subText: '当前版本 ' + (this.pluginVersion.length > 0 ? this.pluginVersion : '未知')
                 })
-                this.ManageRow('图片反混淆', '部分图源把漫画页切成横向条带并倒序存放（画面看起来是花屏）。'
-                  + '当前：' + this.jmLabel,
-                  false, (): void => {
+                // scan-fix(C6)：独立 @Component（与下方 PluginQualityRow 同款；旧 ManageRow
+                // 标量入参把档位文案定格在进页时，违反同文件 :374-379 自述纪律）
+                PluginJmRow({
+                  subText: '部分图源把漫画页切成横向条带并倒序存放（画面看起来是花屏）。'
+                    + '当前：' + this.jmLabel,
+                  onTap: (): void => {
                     this.pickJmMode();
-                  })
+                  }
+                })
                 // s33 需求 4：画质兜底行。只在「插件认这个键、但没在设置列表里自报这一项」时出现
                 // （判定与原因见 onBundleChanged 里 declared / hasQ 那段），所以不能无条件渲染。
                 if (this.hasQuality) {

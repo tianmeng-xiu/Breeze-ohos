@@ -371,7 +371,9 @@ export class CacheAudit {
     let names: string[] = [];
     names = fs.listFileSync(dir);
     for (let i = 0; i < names.length; i++) {
-      if (out.length >= AUDIT_MAX_FILES) {
+      // scan-fix(P3-10): 旧写法 deadline 只在目录入口判,单个超大目录(至多 2 万文件)会把
+      // 同步 statSync 全部跑完才回头,6s 预算可被击穿 ⇒ UI 冻结数秒。逐文件判,超预算即断。
+      if (out.length >= AUDIT_MAX_FILES || Date.now() >= deadline) {
         return out;
       }
       const p: string = dir + '/' + names[i];

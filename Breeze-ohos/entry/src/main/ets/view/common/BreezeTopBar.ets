@@ -24,6 +24,7 @@ import { Theme, Dim, Type, Gap, Rad } from './Theme';
 import { SafeAreaUtil } from './SafeArea';
 import { SurfaceMaterial } from './Material';
 import { TextConvert } from '../../util/TextConvert';
+import { Anim } from './Anim';
 
 @Component
 export struct BreezeTopBar {
@@ -181,10 +182,13 @@ export struct BreezeTopBar {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
           .margin({ left: this.showBack ? 4 : 0 })
-          // 标题淡切（A5）：切页签换标题时 180ms 淡入 + 上移 6vp
+          // 标题淡切（A5）：切页签换标题时淡入 + 上移 6vp
+          // scan-fix（动画 P0 轮/A7）：改走令牌——旧硬编码 180 + Curve.EaseOut=(0,0,0.58,1)
+          // 与全站令牌 curveEaseOut()=(0.33,1,0.68,1) 不是同一条贝塞尔 ⇒ 标题淡切长期跑在
+          // 与全站不同的曲线上（真实观感漂移，不只是令牌绕过）。令牌改动此处自动跟随。
           .transition(TransitionEffect.OPACITY
             .combine(TransitionEffect.translate({ y: 6 }))
-            .animation({ duration: 180, curve: Curve.EaseOut }))
+            .animation({ duration: Anim.topBarFade, curve: Anim.curveEaseOut() }))
 
         if (this.actionText.length > 0) {
           Text(this.actionText)

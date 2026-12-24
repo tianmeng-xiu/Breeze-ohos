@@ -202,8 +202,14 @@ export struct DiscoverPage {
     Anim.to(op, Anim.contentIn, Anim.curveEaseOut());
   }
 
+  /** scan-fix(C11): 榜单世代闸——连切图源时两个 fetchPopular 在飞、后 resolve 者胜，
+   *  chip 高亮停在最新源而榜单却是旧源的（对照 SearchPage.searchSeq 的既有范式）。 */
+  private popularSeq: number = 0;
+
   async loadPopular(): Promise<void> {
     const startLoading: boolean = this.items.length === 0;
+    const seq: number = this.popularSeq + 1;
+    this.popularSeq = seq;
     this.animContent((): void => {
       this.loading = startLoading;
       this.errorMsg = '';
@@ -242,19 +248,30 @@ export struct DiscoverPage {
         return;
       }
       const list: MangaSummary[] = await src.fetchPopular(1);
+      // scan-fix(C11): 本批发出后又切了源 ⇒ 整批作废，chip 高亮跟住最新源
+      if (seq !== this.popularSeq) {
+        return;
+      }
       this.animContent((): void => {
         this.items = list;
       });
     } catch (err) {
       const e = err as BusinessError;
       console.error(`[Discover] popular failed: code=${e.code} msg=${e.message}`);
+      // scan-fix(C11): 旧批的错误同样不得上屏盖新批
+      if (seq !== this.popularSeq) {
+        return;
+      }
       this.animContent((): void => {
         this.errorMsg = '排行榜加载失败';
       });
     } finally {
-      this.animContent((): void => {
-        this.loading = false;
-      });
+      // scan-fix(C11): 旧批的 finally 不得熄掉新批的 loading 态
+      if (seq === this.popularSeq) {
+        this.animContent((): void => {
+          this.loading = false;
+        });
+      }
     }
   }
 

@@ -1349,7 +1349,11 @@ struct Index {
    */
   private openSearch(): void {
     try {
-      router.pushUrl({ url: 'pages/SearchPage', params: new SearchEntryParams('') });
+      // scan-fix(C21): pushUrl 返回 promise,同步 try/catch 接不住异步 rejection ⇒ 补 .catch
+      router.pushUrl({ url: 'pages/SearchPage', params: new SearchEntryParams('') })
+        .catch((e: Object): void => {
+          Logger.w('打开搜索页失败：' + (e as Error).message);
+        });
     } catch (e) {
       Logger.w('打开搜索页失败：' + (e as Error).message);
     }

@@ -598,6 +598,11 @@ export struct CloudPage {
       .maxLines(1)
       .textAlign(TextAlign.Center)
       .onClick((): void => {
+        // scan-fix(C23): 同步进行中不得切源——切源会把 status 拍回 IDLE、与在途 doSync 的
+        // 收尾互相覆盖,且成功文案(不含源名)会挂到新源名下。同步是源绑定的,先让它落定。
+        if (this.syncing) {
+          return;
+        }
         if (this.sourceIndex !== i) {
           Anim.to((): void => {
             this.sourceIndex = i;

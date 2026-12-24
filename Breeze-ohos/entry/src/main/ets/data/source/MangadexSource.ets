@@ -13,7 +13,7 @@
  */
 import { MangaSummary, ChapterInfo, PageImage, SourceInfo } from '../model/Models';
 import { MangaSource, SearchPageResult, SourceIds } from './Source';
-import { HttpClient } from '../net/HttpClient';
+import { HttpClient, HttpStatusError } from '../net/HttpClient';
 import { jarr, jbool, jhas, jisEmpty, jobj, jstr, jstrArr, jnum, jparse } from '../../util/JsonUtil';
 import { Logger } from '../../util/Logger';
 
@@ -165,6 +165,13 @@ export class MangadexSource implements MangaSource {
       }
       return this.parseManga(data);
     } catch (err) {
+      // scan-fix(C15): Source.ets:47 契约 =「源确认该 id 不存在时返回 null」——404 正是这种确认。
+      // 旧写法抛 HttpStatusError ⇒ DetailPage 的「没有找到这部作品」分支对 404 永远走不到
+      // （用户看到错误 toast 而非下架提示）。口径:只把 404 转 null,其它状态码/网络错误照旧 wrap;
+      // 200-空包/畸形包仍由上面的 jisEmpty/jhas 分支返回 null（复核更正:那条路不是死的）。
+      if (err instanceof HttpStatusError && (err as HttpStatusError).code === 404) {
+        return null;
+      }
       throw this.wrap(err, '漫画详情加载失败');
     }
   }

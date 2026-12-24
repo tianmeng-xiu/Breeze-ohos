@@ -106,7 +106,7 @@ export struct LoadingView {
         }
       },
       {
-        duration: 170,
+        duration: 150,
         curve: Anim.curveDecel(),
         event: (): void => {
           this.trayScale = 1.06;
@@ -171,14 +171,14 @@ export struct EmptyView {
         }
       },
       {
-        duration: 180,
+        duration: 200,
         curve: Anim.curveDecel(),
         event: (): void => {
           this.trayScale = 1.05;
         }
       },
       {
-        duration: 170,
+        duration: 150,
         curve: Anim.curveSoftSpring(),
         event: (): void => {
           this.trayScale = 1;
@@ -266,14 +266,14 @@ export struct ErrorView {
         }
       },
       {
-        duration: 180,
+        duration: 200,
         curve: Anim.curveDecel(),
         event: (): void => {
           this.trayScale = 1.05;
         }
       },
       {
-        duration: 170,
+        duration: 150,
         curve: Anim.curveSoftSpring(),
         event: (): void => {
           this.trayScale = 1;

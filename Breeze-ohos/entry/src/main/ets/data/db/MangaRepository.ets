@@ -396,6 +396,47 @@ export class MangaRepository {
   }
 
   /**
+   * scan-fix(C20): 可显示阅读记录条数的**权威口径**——与 HistoryPage 的显示过滤同一判据:
+   * 「manga 表与进度行都没有 sourceId」的残留行不计入(那种行点进去必然「图源未就绪」)。
+   * readHistoryCount 角标的三个写者(BookshelfPage / MinePage / HistoryPage)自此同源,
+   * 不再各写一套。v1 老库(read_progress 无 source_id 列)自动退到只判 manga 侧的口径。
+   * 失败返 -1(调用方保持原值,绝不写 0——与 MinePage 第 4 条同一纪律)。
+   */
+  async countDisplayableHistory(): Promise<number> {
+    try {
+      const store: relationalStore.RdbStore = DbHelper.getInstance().getStore();
+      try {
+        return await this.countHistorySql(store,
+          'SELECT COUNT(*) AS c FROM ' + TABLE_PROGRESS + ' p LEFT JOIN ' + TABLE_MANGA +
+          ' m ON p.manga_id = m.manga_id' +
+          " WHERE COALESCE(NULLIF(m.source_id, ''), p.source_id) <> ''");
+      } catch (err) {
+        // v1 老库:read_progress 没有 source_id 列 ⇒ 主 SQL 必炸,退到只判 manga 侧
+        return await this.countHistorySql(store,
+          'SELECT COUNT(*) AS c FROM ' + TABLE_PROGRESS + ' p LEFT JOIN ' + TABLE_MANGA +
+          ' m ON p.manga_id = m.manga_id' +
+          " WHERE COALESCE(m.source_id, '') <> ''");
+      }
+    } catch (err) {
+      Logger.ex('统计可显示阅读记录失败', err as Object);
+      return -1;
+    }
+  }
+
+  private async countHistorySql(store: relationalStore.RdbStore, sql: string): Promise<number> {
+    const rs: relationalStore.ResultSet = await store.querySql(sql);
+    let n: number = 0;
+    try {
+      while (rs.goToNextRow()) {
+        n = rs.getLong(rs.getColumnIndex('c'));
+      }
+    } finally {
+      rs.close();
+    }
+    return n;
+  }
+
+  /**
    * T3：清空全部阅读进度（read_progress 整表）。
    * 影响面：阅读记录页会空、书架封面的「第 N 页」角标会消失（两者同源，见 BookshelfPage.progressText）。
    * 不动书架列表与章节缓存 —— 用户清的是「读到哪了」，不是「我收藏了什么」。

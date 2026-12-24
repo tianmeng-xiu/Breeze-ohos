@@ -148,7 +148,11 @@ export class CloudFavoriteSync {
   private static withTimeout<T>(p: Promise<T>, ms: number, tag: string): Promise<T> {
     return new Promise<T>((resolve: (v: T) => void, reject: (e: Error) => void) => {
       const timer: number = setTimeout(() => {
-        reject(new Error(tag + '超时（' + Math.floor(ms / 1000) + ' 秒）'));
+        // scan-fix(P3-8): 超时专用错误标记——档位判定改认 name,不再扫「超时」文案
+        // (旧写法插件自抛错误里带「超时/timeout」字样会被误归进 timeout 档,诊断归类失真)
+        const te: Error = new Error(tag + '超时（' + Math.floor(ms / 1000) + ' 秒）');
+        te.name = 'CloudSyncTimeout';
+        reject(te);
       }, ms);
       p.then((v: T) => {
         clearTimeout(timer);
@@ -191,7 +195,8 @@ export class CloudFavoriteSync {
       cap.via = 'scene-no-fnpath';
     } catch (err) {
       const msg: string = (err as Error).message;
-      if (msg.indexOf('超时') >= 0) {
+      // scan-fix(P3-8): 认错误标记,不扫文案(见 withTimeout)
+      if ((err as Error).name === 'CloudSyncTimeout') {
         // 白等一档：声明读取也有上限（PROBE_TIMEOUT_MS），挂住的插件到此为止。
         // **故意不进 probeCache**：进了缓存就等于把「这次没答上」永久判成「不支持」，
         // 用户点「重新检查」也永远翻不了案。
@@ -349,12 +354,22 @@ export class CloudFavoriteSync {
     // 外传游标原样递回：插件用它带分页与风控上下文（哔咔还带 sort）。
     let extern: ESObject = JSON.parse('{}');
     try {
+      // scan-fix(C13): withTimeout 只让调用方走开、不取消 run——180s 超时后僵尸循环继续
+      // 翻页写库、onPage 闭包续命 CloudPage、再点同步 = 双 run 并发写。加取消旗：
+      // 超时路径先置旗再上抛，循环在每个检查点退出。
+      let cancelled: boolean = false;
       const run: Promise<void> = (async (): Promise<void> => {
         for (let page = 1; page <= MAX_PAGES; page++) {
+          if (cancelled) {
+            return;
+          }
           const a: CloudFavoriteArg = new CloudFavoriteArg();
           a.page = page;
           a.extern = extern;
           const root: ESObject = await ad.callExt('拉取云端收藏', fn, a);
+          if (cancelled) {
+            return;
+          }
           const items: MangaSummary[] = PluginSourceAdapter.itemsToSummaries(root, sourceId);
           res.pages = page;
           const nx: ESObject = jobj(root, 'extern');
@@ -393,7 +408,14 @@ export class CloudFavoriteSync {
           }
         }
       })();
-      await CloudFavoriteSync.withTimeout<void>(run, SYNC_TIMEOUT_MS, '云收藏同步');
+      try {
+        await CloudFavoriteSync.withTimeout<void>(run, SYNC_TIMEOUT_MS, '云收藏同步');
+      } catch (syncErr) {
+        // 先置取消旗再上抛：僵尸 run 在下一个检查点退出，不再翻页/写库/回调 onPage
+        // (arkts-limited-throw:throw 只收 Error 类型,显式 cast)
+        cancelled = true;
+        throw syncErr as Error;
+      }
       res.ok = true;
       await CloudFavoriteSync.rememberSync(sourceId, res.synced);
       Logger.i('云收藏同步完成 ' + sourceId + ' 条数=' + res.synced + ' 新增=' + res.added + ' 页数=' + res.pages

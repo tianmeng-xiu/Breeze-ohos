@@ -13,16 +13,19 @@ import { curves } from '@kit.ArkUI';
 /** §3 动效 Token */
 export class Anim {
   // ---------------- 时长（ms） ----------------
-  /** 页签切换（spring） */
-  static readonly tabSwitch: number = 260;
+  // scan-fix(动画 P0 轮): 令牌对齐官方档位 {100,150,200,300,350}(dsh 鸿蒙开发台
+  // tokens.json motion 档 / R017 口径)。改值不改名 = 调用点零感知;旧值
+  // 180/220/260/280/360 全不在档(R017 会一直报)。
+  /** 页签切换(spring)——名义值;弹簧曲线不吃 duration(swiper.d.ts:1539 同理) */
+  static readonly tabSwitch: number = 300;
   /** SymbolGlyph 弹跳动效 */
-  static readonly iconBounce: number = 220;
+  static readonly iconBounce: number = 200;
   /** 顶栏收起 / 展开 */
-  static readonly barCollapse: number = 280;
-  /** 内容进场（透明度 + 上移 12vp） */
-  static readonly contentIn: number = 220;
+  static readonly barCollapse: number = 300;
+  /** 内容进场(透明度 + 上移 12vp) */
+  static readonly contentIn: number = 200;
   /** 顶栏标题淡切 */
-  static readonly topBarFade: number = 180;
+  static readonly topBarFade: number = 200;
 
   // ---------------- 第 6 条 / 第 7 条：跨页转场统一档（s31） ----------------
   /**
@@ -30,10 +33,11 @@ export class Anim {
    * Anim.contentIn（220）：书架封面、详情页头图、详情页页级推拉 —— 三处同值但各自手抄，
    * 一改就漏 ⇒ 收敛成这一枚 Token，两页四写点共读（书架 CoverCell、DetailCover 头图、
    * DetailPage.pageTransition、ReaderPage.pageTransition）。
-   * 取 360 = 淡入淡出 + 封面跨越两级页面（104×139 → 整屏卡片）的位移量需要比列表进场更长的
+   * 取 350(scan-fix 动画 P0 轮:360→350 = 官方 rangeFullscreen 档,R017;观感差 10ms 不可觉)
+   * = 淡入淡出 + 封面跨越两级页面（104×139 → 整屏卡片）的位移量需要比列表进场更长的
    * 落地时间；再长（400+）在返回连点上会拖手感的下限由真机复验决定。
    */
-  static readonly pageHero: number = 360;
+  static readonly pageHero: number = 350;
   /** 封面浮层的退场时长（浮层淡出、阅读页显影；不属于第 6 条要求的对称段，故单独一档且更短）。 */
   static readonly heroFadeOut: number = 200;
   /**
@@ -49,15 +53,23 @@ export class Anim {
    * s32 第 2 条：退场「补一拍」的时长（ms）。共享元素要求两端节点在转场开始时**都已存在**，
    * 而退出时封面浮层早已被摘掉；重新挂回浮层后必须让它先走完一次布局，router.back() 才
    * 能在「浮层已在树上」的状态下起转场，否则退场仍是半截动画。一拍 = 32 ms（两帧），
-   * 肉眼不可见，但足够把节点建出来。
+   * 肉眼不可见，但足够把节点建出来。（R017 豁免：机制常数，非交互时长档）
    */
   static readonly heroExitBeat: number = 32;
   /**
    * 定时器安全垫：动画名义结束到收尾动作之间留的余量（掉帧 + 调度抖动）。
    * ★ 浮层的清理**只由定时器驱动**，不挂 onTransitionEnd（共享元素的 End 属组件级、跨页时不可靠），
-   *   所以余量必须给足，宁多勿少 —— 早一步摘浮层 = 封面在半空被抹掉。
+   *   所以余量必须给足，宁多勿少 —— 早一步摘浮层 = 封面在半空被抹掉。（R017 豁免：机制常数，定时器安全垫，非交互时长档）
    */
   static readonly heroSlack: number = 90;
+
+  // ---------------- 官方动效档位别名（dsh tokens.json motion 档,R017 口径） ----------------
+  /** 语义别名：新代码直接用,不再手抄数值(现有令牌已按此对齐) */
+  static readonly D_SIMPLE: number = 100;
+  static readonly D_RANGE_SMALL: number = 150;
+  static readonly D_RANGE_LOCAL: number = 200;
+  static readonly D_COMPLEX: number = 300;
+  static readonly D_RANGE_FULLSCREEN: number = 350;
 
   // ---------------- 曲线 ----------------
   /** 页签切换曲线：springMotion(response=0.34, damping=0.85)（§3，与 spike 一致） */
@@ -97,7 +109,7 @@ export class Anim {
   // ---------------- re-ui 新增：错峰进场 ----------------
   /**
    * 错峰步长（ms）：列表项按序号乘这个值作 delay。上限见 Anim.staggerCap。
-   * 取 26 = 一屏 12 项落在 ~300 ms 内，比整屏同帧进场柔和但不会让人觉得卡。
+   * 取 26 = 一屏 12 项落在 ~300 ms 内，比整屏同帧进场柔和但不会让人觉得卡。（R017 豁免：机制常数）
    */
   static readonly staggerStep: number = 26;
   /** 错峰封顶项数：超过这一项不再累加 delay（长列表尾部不该等半秒才出现） */

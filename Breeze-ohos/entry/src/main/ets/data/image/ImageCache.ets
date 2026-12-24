@@ -368,13 +368,20 @@ class ProbeTail {
   /** true = 本次字节来自网络（宿主 HTTP）；false = 磁盘命中或插件通道 */
   fromNet: boolean;
   url: string;
+  /** scan-fix(L3): true = 本次字节由插件通道取回（落盘判据用,诊断档位仍看 fromNet） */
+  fromPlugin: boolean;
+  /** scan-fix(C17): 发起本条链时的缓存代数；clear() 抬代数后落盘一律放弃 */
+  epoch: number;
 
-  constructor(pm: image.PixelMap, bytes: ArrayBuffer, path: string, fromNet: boolean, url: string) {
+  constructor(pm: image.PixelMap, bytes: ArrayBuffer, path: string, fromNet: boolean, url: string,
+    fromPlugin: boolean, epoch: number) {
     this.pm = pm;
     this.bytes = bytes;
     this.path = path;
     this.fromNet = fromNet;
     this.url = url;
+    this.fromPlugin = fromPlugin;
+    this.epoch = epoch;
   }
 }
 
@@ -385,6 +392,11 @@ export class ImageCache {
   private memOrder: string[] = [];
   /** 页图单独一条 LRU（体积大、生命周期短，与封面/头像分桶才不会互相挤掉）。 */
   private pageMem: Map<string, image.PixelMap> = new Map();
+  /**
+   * scan-fix(C17): 缓存代数——clear() 时 +1。在途取图链在入口捕获代数、落盘前比对,
+   * 代数变了就放弃写盘(旧写法会让 finishProbe 把刚被清掉的文件写回 =「清了但还有几张」)。
+   */
+  private cacheEpoch: number = 0;
   private pageOrder: string[] = [];
   /**
    * s21 黑区修法：消费侧正在挂载展示的位图计数（键 = 位图实例本身）。
@@ -632,6 +644,8 @@ export class ImageCache {
     const isPlugin: boolean = ctx.isPlugin;
     const intent: string = ctx.intent;
     const ch: PluginImageChannel | null = ctx.ch;
+    // scan-fix(C17): 链路入口捕获缓存代数;clear() 中途抬代数后,本链的落盘一律放弃
+    const epoch0: number = this.cacheEpoch;
 
     const name: string = await this.hashName(key);
     const path: string = this.cacheRoot + '/' + name + DISK_EXT;
@@ -768,7 +782,7 @@ export class ImageCache {
     // 上屏、探针在后台跑完再补落盘 / 补自愈。异步档去掉的是翻页关键路径上唯一一次纯开销
     //（readPixelsToArea 原生调用 + 一次事件循环往返，它不产出任何上屏结果）。
     if (PROBE_ASYNC) {
-      const tail: ProbeTail = new ProbeTail(pm, buf, path, fromNet, url);
+      const tail: ProbeTail = new ProbeTail(pm, buf, path, fromNet, url, fromPlugin, epoch0);
       // catch 也按 -1（取样失败）收尾，与串行档保持同一行为：probeBand 内部本就把异常吞成 -1，
       // 所以串行档在「取样失败」时是**照样写盘**的（blackPage 仍为 false）。异步档若在这里改成
       // 不写盘，一旦本机 readPixelsToArea 系统性不可用，就等于悄悄把整个磁盘缓存废掉 ——
@@ -805,7 +819,10 @@ export class ImageCache {
       // 现场依据（1252x1900 那张截图逐行 luma 量算）：黑区上下两条邻居页图**渲染正常**，
       // 只有中间这一张是纯黑 ⇒ 同一插件、同一解码档位下邻居能出画 ⇒ 不是渲染档位问题，
       // 是这一张的位图本身就是黑的（站方按页返回的占位）。所以修法在「别把它钉住」这一侧。
-      if (fromNet && !blackPage) {
+      // scan-fix(L3): 落盘判据改「字节来自网络(插件或宿主任一)」——旧写法只认 fromNet,
+      // 插件通道亲自取回的那张从不落盘(插件源页图零磁盘缓存,回翻/重进整章重下)。
+      // 诊断档位 fromNet/fromPlugin 维持不变。scan-fix(C17): 代数已抬(中途 clear)则弃写。
+      if ((fromPlugin || fromNet) && !blackPage && epoch0 === this.cacheEpoch) {
         this.writeFile(path, buf);
       }
       // s12/s13 的旧包把黑页写进过磁盘 ⇒ 升到本版后那些文件仍会命中并画黑。这里反向自愈一次：
@@ -857,7 +874,8 @@ export class ImageCache {
       Logger.w('页图像素近乎全黑（异步档）：bytes=' + tail.bytes.byteLength
         + ' host=' + hostOf(tail.url));
     }
-    if (tail.fromNet && !blackPage) {
+    // scan-fix(L3): 与串行档同判据(插件或宿主取回即落盘);scan-fix(C17): 代数已抬则弃写
+    if ((tail.fromNet || tail.fromPlugin) && !blackPage && tail.epoch === this.cacheEpoch) {
       this.writeFile(tail.path, tail.bytes);
     }
     if (blackPage && !tail.fromNet) {
@@ -953,13 +971,15 @@ export class ImageCache {
    *
    * 三处既有行为决定这三档怎么读（本轮按派工书 D 段「只做诊断化、不改行为」原样保留，只写口径；
    * 下面每一条都是离线桩在真代码上跑出来的，不是读代码猜的）：
-   *   ① 落盘条件是 if (fromNet && !blackPage)，而 fromNet 的定义是「进宿主支路前 buf 仍为空」
-   *      ⇒ **插件通道亲自取回的那一张从不写盘**，同一张每次翻到都要重新问插件（内存只有 24 张）。
-   *   ② 但插件图源仍可能磁盘命中：同一次调用里插件失败、回落宿主成功时，宿主字节是按**插件键**
-   *      （url + |p| + 意图后缀）落盘的，此后同键的插件调用就落在 df 这一档。
-   *   ③ 所以 df>0 不可反推「这张不是插件页」；反过来 pf>0 那张必定没落盘。
-   *      hit（旧字段）同理：既可能是 load() 的裸 url 键，也可能是 ② 那种插件键，本轮这几个字段
-   *      分不开二者 —— 想分开只能看 npSrc（本轮出现过非插件调用）与 cn/pnc（出现过宿主回落）的组合。
+   *   ① 落盘条件已按 scan-fix(L3) 改为 if ((fromPlugin || fromNet) && !blackPage)：插件或宿主
+   *      任一取回的字节都按键落盘。旧写法以 fromNet（「进宿主支路前 buf 仍为空」）为落盘判据,
+   *      ⇒ **插件通道亲自取回的那一张从不写盘**,同一张每次翻到都要重新问插件（内存 LRU 只有
+   *      24 张）,插件源页图回翻/重进章节磁盘命中率为零、整章重下。
+   *   ② 插件图源的磁盘命中自此有两个来源:①插件自己取回的字节(本轮起),或插件失败回落宿主、
+   *      宿主字节按**插件键**（url + |p| + 意图后缀）落盘的那份;两档此后都落 df。
+   *   ③ 所以 df>0 不可反推「这张不是插件页」;pf>0 的张数与「其后同键命中 df」不再互斥。
+   *      hit（旧字段）同理：既可能是 load() 的裸 url 键，也可能是插件键，这几个字段分不开二者
+   *      —— 想分开只能看 npSrc（出现过非插件调用）与 cn/pnc（出现过宿主回落）的组合。
    */
   static pageFromPlugin: number = 0;
   static pageFromHost: number = 0;
@@ -1273,7 +1293,10 @@ export class ImageCache {
       // s116fix 修④：这一发现在也是异步的 —— 它跑在滚动路径上（列表每行首帧都要预探一次尺寸），
       // 旧的同步读正是「加载时向下滑动掉帧」里 IO 那一半；本方法体本就整个包在 try/catch 里，
       // 语义零变化（读不到一律返 0 让调用方回落窄骨架）。
-      const buf: ArrayBuffer | null = await this.readFile(path);
+      // scan-fix(L9): 只读文件头 256KB——图像头都在文件前部,旧写法为拿宽高整读全文件
+      // (页图可达数 MB),回访已缓存章时 ~10 活组件 × 数 MB 同帧瞬态 ArrayBuffer ⇒ GC 抖动。
+      // 头不够解析时 getImageInfoSync 抛 ⇒ 外层 catch 返 0 回落窄骨架,与「读不到返 0」口径一致。
+      const buf: ArrayBuffer | null = await this.readFileHead(path, 262144);
       if (buf === null) {
         return 0;
       }
@@ -1302,6 +1325,9 @@ export class ImageCache {
 
   /** 清空内存与磁盘缓存。 */
   async clear(): Promise<void> {
+    // scan-fix(C17): 抬缓存代数——在途取图链落盘前比对代数(见 cacheEpoch 字段注释),
+    // 过期即放弃写盘,不再把刚删掉的文件写回。
+    this.cacheEpoch = this.cacheEpoch + 1;
     // 先取消在途统计：目录马上就要删空，旧 walk 再数下去既浪费 I/O，结果也是错的；
     // 同时放开单飞闸门，保证清理后 measureCache 跑的是全新一条（不会回吐清理前的数字）。
     this.cancelUsage('清理图片缓存');
@@ -1777,6 +1803,13 @@ export class ImageCache {
     const c: number = this.pinned.get(pm) ?? 0;
     this.pinned.set(pm, c + 1);
     ImageCache.pinLive++;
+    // scan-fix(L1 看门狗): pinned/pendingRelease 两表无容量闸,消费侧漏 unpin(迟到回包再进账本)
+    // 会让计数单调上升直至原生内存滞留。正常峰值 = 屏上活行 + 预取 + 封面 ≈ 20;
+    // 超 32 即可疑,此后每 16 记一条 error,让这类回归当场暴露(诊断 16 号行 pin= 第一档同口径)。
+    if (ImageCache.pinLive > 32 && ImageCache.pinLive % 16 === 0) {
+      Logger.e('[ImageCache] pin watchdog: pinLive=' + ImageCache.pinLive +
+        ' 超阈,疑似消费侧漏 unpin(迟到回包再进账本)');
+    }
     // 曾被逐出、又被同一实例重新挂载（翻回上一页命中缓存）：撤回待释放标记
     this.pendingRelease.delete(pm);
   }
@@ -2046,6 +2079,35 @@ export class ImageCache {
       if (file !== null) {
         fs.close(file).catch((): void => {
           Logger.w('关闭图片文件失败');
+        });
+      }
+    }
+  }
+
+  /**
+   * scan-fix(L9): 只读文件头部至多 maxBytes 字节(尺寸预探专用——图像头都在文件前部)。
+   * 文件不存在/不可读返 null(与 readFile 同口径);小于 maxBytes 等价整读。
+   */
+  private async readFileHead(path: string, maxBytes: number): Promise<ArrayBuffer | null> {
+    let file: fs.File | null = null;
+    try {
+      const st: fs.Stat = fs.statSync(path);
+      const len: number = st.size < maxBytes ? st.size : maxBytes;
+      if (len <= 0) {
+        return null;
+      }
+      const buf: ArrayBuffer = new ArrayBuffer(len);
+      file = await fs.open(path, fs.OpenMode.READ_ONLY);
+      // 不带 options 的重载:从头读到 buffer 容量为止(文件被并发改小则尾部留零,
+      // createImageSource 解析不了会抛 ⇒ 外层 catch 返 0,口径不变)
+      await fs.read(file.fd, buf);
+      return buf;
+    } catch (err) {
+      return null;
+    } finally {
+      if (file !== null) {
+        fs.close(file).catch((): void => {
+          Logger.w('关闭尺寸预探文件失败');
         });
       }
     }

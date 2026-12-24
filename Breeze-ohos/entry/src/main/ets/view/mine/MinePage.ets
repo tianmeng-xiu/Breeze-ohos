@@ -176,8 +176,11 @@ export struct MinePage {
   }
 
   /**
-   * 第 4 条：重算阅读记录条数。口径与 pages/HistoryPage.ets:130、view/bookshelf/BookshelfPage.ets 完全一致
-   *   = MangaRepository.listHistory().length（同一条 SELECT，不另算一套）。
+   * 第 4 条：重算阅读记录条数。
+   * scan-fix(C20) 口径更正：旧注释称「与 HistoryPage 完全一致 = listHistory().length」是**说谎**——
+   * HistoryPage 写的是过滤后 out.length(剔掉 manga 表与进度行都无 sourceId 的残留行),
+   * 这里写原始 rows.length ⇒ 残留行存在时两处角标分叉。现统一改走权威计数
+   * MangaRepository.countDisplayableHistory()(与 HistoryPage 显示过滤同判据)。
    * 失败（含冷启动 db 未就绪）一律**保持原值、绝不写 0**：把「还没查到」显示成「0 条」比不刷新更糟，
    *   与第 3 条书架那个坑同源。真正的「等库就绪」由书架页的 ensureDbReady 负责；阅读器退出时进度刚落库，
    *   数据层必然已就绪，所以这里只需要容错，不需要退避重试。
@@ -187,10 +190,12 @@ export struct MinePage {
       return;
     }
     this.historyBusy = true;
-    MangaRepository.getInstance().listHistory()
-      .then((rows: ReadProgress[]): void => {
+    MangaRepository.getInstance().countDisplayableHistory()
+      .then((n: number): void => {
         this.historyBusy = false;
-        AppStorage.setOrCreate<number>('readHistoryCount', rows.length);
+        if (n >= 0) {
+          AppStorage.setOrCreate<number>('readHistoryCount', n);
+        }
       })
       .catch((err: Object): void => {
         this.historyBusy = false;
@@ -379,7 +384,11 @@ export struct MinePage {
             new MineMenuItem('阅读记录', (): string => {
               return this.countText(this.readCount);
             }, () => {
-              router.pushUrl({ url: 'pages/HistoryPage' });
+              // scan-fix(C21): pushUrl 返回 promise,补 .catch(未处理 rejection 是噪音)
+              router.pushUrl({ url: 'pages/HistoryPage' })
+                .catch((e: Object): void => {
+                  Logger.w('打开阅读记录失败：' + (e as Error).message);
+                });
             }, 'history')
           ])
 
@@ -389,7 +398,11 @@ export struct MinePage {
             new MineMenuItem('从云端同步', (): string => {
               return '';
             }, (): void => {
-              router.pushUrl({ url: 'pages/CloudSyncPage' });
+              // scan-fix(C21): pushUrl 补 .catch
+              router.pushUrl({ url: 'pages/CloudSyncPage' })
+                .catch((e: Object): void => {
+                  Logger.w('打开云同步页失败：' + (e as Error).message);
+                });
             }, 'cloud')
           ])
 
@@ -397,13 +410,21 @@ export struct MinePage {
             new MineMenuItem('插件管理', (): string => {
               return '';
             }, () => {
-              router.pushUrl({ url: 'pages/PluginManagerPage' });
+              // scan-fix(C21): pushUrl 补 .catch
+              router.pushUrl({ url: 'pages/PluginManagerPage' })
+                .catch((e: Object): void => {
+                  Logger.w('打开插件管理失败：' + (e as Error).message);
+                });
             }, 'plugin'),
             // s7a：宿主级设置页（外观模式、阅读方向、放大点按平移、UA、Cookie、图片缓存统计与清理）
             new MineMenuItem('通用设置', (): string => {
               return '';
             }, () => {
-              router.pushUrl({ url: 'pages/SettingPage' });
+              // scan-fix(C21): pushUrl 补 .catch
+              router.pushUrl({ url: 'pages/SettingPage' })
+                .catch((e: Object): void => {
+                  Logger.w('打开通用设置失败：' + (e as Error).message);
+                });
             }, 'settings')
           ])
 
@@ -413,7 +434,11 @@ export struct MinePage {
             new MineMenuItem('关于', (): string => {
               return this.versionText;
             }, (): void => {
-              router.pushUrl({ url: 'pages/AboutPage' });
+              // scan-fix(C21): pushUrl 补 .catch
+              router.pushUrl({ url: 'pages/AboutPage' })
+                .catch((e: Object): void => {
+                  Logger.w('打开关于页失败：' + (e as Error).message);
+                });
             }, 'about')
           ])
 

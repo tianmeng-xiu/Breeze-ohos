@@ -15,6 +15,7 @@ import { MangaSource } from './Source';
 import { SourceInfo } from '../model/Models';
 import { PLUGIN_SOURCE_PREFIX, PluginSourceAdapter } from './PluginSourceAdapter';
 import { PluginImageOps } from './PluginImageOps';
+import { PluginDetail } from './PluginDetail';
 import { PluginStore, PluginRecord } from '../../util/PluginStore';
 import { Logger } from '../../util/Logger';
 
@@ -95,6 +96,8 @@ export class PluginSourceRegistry {
       for (let i = 0; i < stale.length; i++) {
         mgr.unregister(stale[i]);
         ops.invalidate(stale[i]);
+        // scan-fix(C16): 详情页适配器缓存同步作废（PluginDetail.invalidate 旧写法全仓零调用方）
+        PluginDetail.invalidate(stale[i]);
         touched++;
       }
 
@@ -105,6 +108,8 @@ export class PluginSourceRegistry {
         mgr.register(new PluginSourceAdapter(r.uuid, name, r.localFile, filesDir));
         // 取图通道里缓存的适配器引用必须一起作废（否则更新后的插件还被旧实例代理）
         ops.invalidate(id);
+        // scan-fix(C16): 同上，PluginDetail.adapters 一起作废（注册/替换路径）
+        PluginDetail.invalidate(id);
       });
       touched += want.size;
       Logger.i('插件图源同步完成：启用 ' + want.size + ' 个，注销 ' + stale.length + ' 个');
@@ -124,6 +129,8 @@ export class PluginSourceRegistry {
       SourceManager.getInstance().register(
         new PluginSourceAdapter(uuid, disp, localFile, context.filesDir));
       PluginImageOps.install().invalidate(PLUGIN_SOURCE_PREFIX + uuid);
+      // scan-fix(C16): 详情页适配器缓存同步作废
+      PluginDetail.invalidate(PLUGIN_SOURCE_PREFIX + uuid);
     } catch (e) {
       Logger.w('插件图源注册失败：' + em(e as Object));
     }
@@ -137,6 +144,8 @@ export class PluginSourceRegistry {
     try {
       SourceManager.getInstance().unregister(PLUGIN_SOURCE_PREFIX + uuid);
       PluginImageOps.install().invalidate(PLUGIN_SOURCE_PREFIX + uuid);
+      // scan-fix(C16): 详情页适配器缓存同步作废（停用/删除/更新路径）
+      PluginDetail.invalidate(PLUGIN_SOURCE_PREFIX + uuid);
     } catch (e) {
       Logger.w('插件图源注销失败：' + em(e as Object));
     }

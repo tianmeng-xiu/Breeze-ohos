@@ -928,6 +928,9 @@ struct SearchPage {
     // s33 需求 2：换代 + 清翻页现场。loadingMore 也一并清掉：上一次「下一页」可能正在
     // in-flight，它回来时会比 searchSeq 发现已换代而自己丢弃结果（见 loadMoreResults）。
     this.searchSeq = this.searchSeq + 1;
+    // scan-fix(C4): 捕获本轮世代号——doSearch 自己也要像 loadMoreResults 那样比代，
+    // 否则慢批在飞时改词重搜，旧批后到会把新批结果整体盖掉（输入框新词、栅格旧词条目）。
+    const mySeq: number = this.searchSeq;
     this.pagings = [];
     this.loadingMore = false;
     this.moreState = '';
@@ -969,6 +972,10 @@ struct SearchPage {
         }, (i: number): Promise<SourceOutcome> => {
           return this.searchOne(targets[i], kw);
         }, '聚合搜索');
+      // scan-fix(C4): 回包时已有更新的 doSearch 换代 ⇒ 整批作废（loadMoreResults 同款纪律）
+      if (mySeq !== this.searchSeq) {
+        return;
+      }
       const merged: MangaSummary[] = [];
       // s39：errs: string[] → fails: SourceOutcome[]。旧数组存的是「源名：原因」拼好的串，
       // 拼完就没法再按原因归并了；改存原始出参，交给 groupReasons 在聚合那一步分组。
@@ -1050,9 +1057,12 @@ struct SearchPage {
         }
       }
     } finally {
-      this.animContent((): void => {
-        this.loading = false;
-      });
+      // scan-fix(C4): 旧批的 finally 不得熄掉新批的 loading 态（换代即弃，状态也弃）
+      if (mySeq === this.searchSeq) {
+        this.animContent((): void => {
+          this.loading = false;
+        });
+      }
     }
   }
 

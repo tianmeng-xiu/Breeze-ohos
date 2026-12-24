@@ -528,10 +528,25 @@ struct PluginLoginPage {
     } catch (err) {
       Logger.w('PluginLoginPage 参数解析失败：' + (err as Error).message);
     }
+    this.alive = true;
     this.load();
   }
 
+  /**
+   * scan-fix(L1)：页面存活闸门。本页像素所有权是**自持**的（decodeBase64ToPixelMap 直接解码、
+   * releasePm 直接 release，不经 ImageCache 的 retain 账本）——销毁后迟到回包若仍写进
+   * captchaImages/sliderBg，就再也没人 release ⇒ 原生内存滞留。闸门放在一切状态/Toast 变更之前。
+   */
+  private alive: boolean = false;
+  /** scan-fix(C3): 登录成功后的延迟返回句柄——旧写法丢弃句柄,页面销毁后到点仍发 router.back ⇒ 多弹一层。 */
+  private backTimer: number = -1;
+
   aboutToDisappear(): void {
+    this.alive = false;
+    if (this.backTimer >= 0) {
+      clearTimeout(this.backTimer);
+      this.backTimer = -1;
+    }
     // 页面销毁时释放所有 PixelMap（验证码图 + 滑块底图/拼图）
     this.captchaImages.forEach((pm: image.PixelMap, k: string): void => {
       this.releasePm(pm, 'captcha:' + k);
@@ -667,6 +682,14 @@ struct PluginLoginPage {
     this.captchaBusyKey = f.key;
     PluginLogin.fetchCaptcha(this.uuid, f.captchaFetchFnPath).then((r: LoginResult<CaptchaImage>): void => {
       this.captchaBusyKey = '';
+      // scan-fix(L1)：页面销毁后迟到回包不再写状态、不再 toast（toast 会打到后继页面）；
+      // 成功回包随带的 pixelMap 直接释放，否则无人 release
+      if (!this.alive) {
+        if (r.ok && r.data !== null && r.data.pixelMap !== null) {
+          this.releasePm(r.data.pixelMap, 'captcha-dead:' + f.key);
+        }
+        return;
+      }
       if (!r.ok) {
         this.captchaFailedKeys = this.captchaFailedKeys.concat([f.key]);
         noteRaw(loginErrLogTag('验证码获取失败', r.err), r.err);
@@ -742,6 +765,14 @@ struct PluginLoginPage {
     PluginLogin.createSlider(this.uuid, this.sliderCreateFn, this.values)
       .then((r: LoginResult<SliderChallenge>): void => {
         this.sliderLoading = false;
+        // scan-fix(L1)：页面销毁后迟到回包不写状态；成功回包随带的底图/拼图直接释放
+        if (!this.alive) {
+          if (r.ok && r.data !== null) {
+            this.releasePm(r.data.bg, 'sliderBg-dead');
+            this.releasePm(r.data.piece, 'sliderPiece-dead');
+          }
+          return;
+        }
         if (!r.ok || r.data === null) {
           noteRaw(loginErrLogTag('滑块取题失败', r.err), r.err);
           this.sliderErr = loginErrBrief(r.err, '滑块验证暂不可用，请稍后重试');
@@ -887,7 +918,12 @@ struct PluginLoginPage {
         this.busy = '';
         if (r.ok) {
           this.toast(r.data === null || r.data.length === 0 ? '登录成功' : r.data);
-          setTimeout((): void => {
+          // scan-fix(C3): 句柄存字段 + aboutToDisappear 清理(见 backTimer 注释)
+          if (this.backTimer >= 0) {
+            clearTimeout(this.backTimer);
+          }
+          this.backTimer = setTimeout((): void => {
+            this.backTimer = -1;
             router.back();
           }, 900);
           return;
@@ -984,6 +1020,8 @@ struct PluginLoginPage {
                 .height(38)
                 .borderRadius(Rad.sm)
                 .objectFit(ImageFit.Contain)
+                // a11y：点按=换一张,图标按钮按动作命名
+                .accessibilityText('刷新验证码')
                 // re-ui 二轮（缺陷④补漏）：可点缩略图按压反馈
                 .onClick(() => {
                   this.fetchCaptcha(this.fieldOf(key));

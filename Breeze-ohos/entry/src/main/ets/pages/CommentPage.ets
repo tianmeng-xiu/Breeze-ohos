@@ -211,12 +211,12 @@ struct CommentRowView {
             .padding({ left: 10, right: 2, top: 2, bottom: 2 })
             .onClick(() => {
               if (this.posting) {
-                promptAction.showToast({ message: '上一条还在提交，请稍候', duration: 1600 });
+                promptAction.showToast({ message: '上一条还在提交，请稍候', duration: 2000 });
                 return;
               }
               // 置灰态（图源没开放回复 / 这条没 id）不静默吞掉点击 —— 给一句人话说明为什么点不动
               if (!this.canReply || this.item.id.length === 0) {
-                promptAction.showToast({ message: this.replyGateTip(), duration: 2200 });
+                promptAction.showToast({ message: this.replyGateTip(), duration: 2000 });
                 return;
               }
               this.onReply();
@@ -515,7 +515,7 @@ struct CommentPage {
     // 且 trim 后才提交（:480）⇒ 这里同样先 trim，空内容不打插件也不关浮层以外的状态。
     const content: string = this.draft.trim();
     if (content.length === 0) {
-      promptAction.showToast({ message: this.composeHint() + '不能为空', duration: 1800 });
+      promptAction.showToast({ message: this.composeHint() + '不能为空', duration: 2000 });
       return;
     }
     this.posting = true;
@@ -536,13 +536,13 @@ struct CommentPage {
       if (why.indexOf('不支持') >= 0) {
         d.cmNoRoute += 1;
       }
-      promptAction.showToast({ message: '发布失败: ' + why, duration: 2600 });
+      promptAction.showToast({ message: '发布失败: ' + why, duration: 2000 });
       Logger.w('发评失败 ok=' + (res.ok ? 'true' : 'false') + ' err=' + why);
       return;
     }
     this.closeCompose();
     // 先给成功提示，再动列表（顺序同上游 :196/:197）
-    promptAction.showToast({ message: '发布成功', duration: 1800 });
+    promptAction.showToast({ message: '发布成功', duration: 2000 });
     const applied: boolean = !res.needsRefetch && this.applyLocal(res);
     const dd: FeatureDiag = FeatureDiag.get();
     dd.cmOk += 1;
@@ -643,7 +643,7 @@ struct CommentPage {
         .borderRadius(Rad.circle)
         .onClick(() => {
           if (!this.canCommentComic) {
-            promptAction.showToast({ message: '该图源未开放评论', duration: 2200 });
+            promptAction.showToast({ message: '该图源未开放评论', duration: 2000 });
             return;
           }
           this.openCompose();
@@ -654,7 +654,7 @@ struct CommentPage {
         .padding({ left: 12, right: 2, top: 10, bottom: 10 })
         .onClick(() => {
           if (!this.canCommentComic) {
-            promptAction.showToast({ message: '该图源未开放评论', duration: 2200 });
+            promptAction.showToast({ message: '该图源未开放评论', duration: 2000 });
             return;
           }
           if (this.posting) {

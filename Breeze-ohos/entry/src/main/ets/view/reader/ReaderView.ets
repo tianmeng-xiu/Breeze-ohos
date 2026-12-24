@@ -1246,6 +1246,15 @@ struct ReaderPageImage {
   /** 页计数的本组件台账：记的是哪个 url、当前算在哪一档（见 mark） */
   private tallyUrl: string = '';
   private tallyKind: number = ReaderDiag.K_NONE;
+  /**
+   * scan-fix(L1/L2)：存活闸门 + 载入世代。
+   * ① 节点销毁后迟到的回包不得再进持有账本（retain 无对应 unpin ⇒ pinned 计数只增不减，
+   *    ImageCache 的 pinned/pendingRelease 无容量闸，位图永久滞留）；不接即可——位图仍由
+   *    ImageCache 持有，LRU 会释放它。
+   * ② load() 入口抬世代：Swiper 复用节点 url 变更 / 重试信号重取后，旧链后到一律作废。
+   */
+  private alive: boolean = false;
+  private loadSeq: number = 0;
 
   /**
    * s21 黑区修法：位图挂载/摘除的唯一入口。先 retain 新的再 unpin 旧的，再把新值喂给 @State，
@@ -1255,6 +1264,11 @@ struct ReaderPageImage {
    * 顺序要点：retain 新值在前、unpin 旧值在后，同实例重挂（命中缓存翻回本页）时计数不会瞬间归零。
    */
   private setShown(next: image.PixelMap | undefined): void {
+    // scan-fix(L2)：同实例短路——单飞合流/快翻回跳可能让两条链拿到同一枚 PixelMap 先后
+    // setShown，不短路则 retain 计数卡 2 不回落（行销毁只 unpin 一次 ⇒ 永久 pin 住）。
+    if (next !== undefined && next === this.held) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.held;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -1291,10 +1305,14 @@ struct ReaderPageImage {
   }
 
   aboutToAppear(): void {
+    this.alive = true;
     this.load();
   }
 
   aboutToDisappear(): void {
+    // scan-fix(L1)：先关存活闸并抬世代，在途链的迟到回包从此不进持有账本
+    this.alive = false;
+    this.loadSeq = this.loadSeq + 1;
     // s16 第 2 条（丁）：自动重试挂在延迟窗上，节点销毁后回调仍会跑并改已销毁组件的状态
     if (this.retryTimer >= 0) {
       clearTimeout(this.retryTimer);
@@ -1704,6 +1722,8 @@ struct ReaderPageImage {
     // 两张表都按页身份定键（s18，理由见 failedUrls / inFlight 各自的注释块）：哨兵地址图源上
     // 按 url 记会把一页的失败/在途摊到整章，是静默的连锁错。键就是尺寸键同一处定义。
     const pk: string = this.sizeKey();
+    const seq: number = this.loadSeq + 1;
+    this.loadSeq = seq;
     ReaderDiag.noteInFlight(pk);
     try {
       // 先量尺寸再取位图（顺序不能倒：倒了就是「首次布局按估高、解码完才跳」的旧链路）。
@@ -1711,12 +1731,21 @@ struct ReaderPageImage {
       await this.probeSize();
       const map: image.PixelMap = await ImageCache.getInstance()
         .loadPage(this.url, this.sourceId, this.chapterId, this.pageExt);
+      // scan-fix(L1)：销毁后/已被新链取代的迟到回包不进持有账本（见 alive/loadSeq 注释）。
+      if (!this.alive || seq !== this.loadSeq) {
+        return;
+      }
       this.setShown(map);
       ReaderDiag.noteOk(pk);
       this.mark(ReaderDiag.K_SHOWN);
     } catch (err) {
       const e = err as BusinessError;
       console.error(`[Reader] decode failed: code=${e.code} msg=${e.message}`);
+      // scan-fix(L1)：死组件不置 failed、不排自动重试（否则 retryTimer 挂在已销毁节点上无人清）；
+      // finally 的 noteNotInFlight 照常执行，在途表不留残。
+      if (!this.alive || seq !== this.loadSeq) {
+        return;
+      }
       this.failed = true;
       ReaderDiag.noteFailed(pk);
       this.mark(ReaderDiag.K_FAILED);
@@ -1806,6 +1835,10 @@ struct ReaderPageImage {
         // 等价，留 Contain 更保险 —— 万一某次行高算错只是上下留细边，不会出现拉伸变形
         .objectFit(ImageFit.Contain)
         .draggable(false)
+        // scan-fix(动画 P0 轮): 页图显现淡入——与书架/发现页同口径(ContentTransitionEffect.OPACITY)。
+        // 这里是全站最高频的图片显现路径,旧写法硬切且与书架(:525)/发现页(fade:true)口径不一。
+        // 骨架几何零变化(见 Skeleton 注释「位图到达时几何零变化」),淡入不会引入跳动。
+        .contentTransition(ContentTransitionEffect.OPACITY)
     } else {
       // 没位图：浅色骨架块（加载中）或骨架块加「点按重试」文案（失败）。
       // 「点按重试」的可见文案画在这里，事件入口 = 本组件自己的屏中热区（s27 下沉后的 TapLayer
@@ -3716,9 +3749,6 @@ export struct ReaderView {
       i = this.chapters.length - 1;
     }
     const target: ChapterInfo = this.chapters[i];
-    this.chapterIndex = i;
-    this.chapterName = target.title;
-    this.currentChapterId = target.id;
     const src: MangaSource | null = SourceManager.getInstance().get(this.sourceId);
     if (src === null) {
       this.errorMsg = '图源未就绪';
@@ -3726,6 +3756,14 @@ export struct ReaderView {
       return;
     }
     const pages: PageImage[] = await src.fetchPages(target.id);
+    // scan-fix(C7): 章身份三枚必须等页表取到之后再改。旧写法先改身份再 await fetchPages,
+    // 抛异常(含上面「图源未就绪」那条路)时身份已指向新章而 urls/cells 还是旧章 ⇒
+    // saveProgress 把「新章 id + 旧章页码」写进 read_progress、TOC 高亮错位、
+    // 「下一章」多跳一章、switchChapter 的 idx===chapterIndex 早退让失败章无法重点。
+    // 挪后:失败时身份未动 = 整套状态仍是旧章,重试与重点选章都正确。
+    this.chapterIndex = i;
+    this.chapterName = target.title;
+    this.currentChapterId = target.id;
     const list: string[] = [];
     // s18：extern 必须和 url 一起搬过来。上游插件把每页真正的取图入参放在页对象 extern 里
     // （e-hentai 整章 url 相同，只有这份 extern 区分页），宿主原先只 push url = 第二处丢失点。
@@ -3751,6 +3789,12 @@ export struct ReaderView {
     // 纵向档的 appendAndNotify 会往 cells 那同一枚数组里 push，横向档不得被静默拉长。
     this.pagerSource.setAll(this.cells.slice(0));
     this.pageIndex = 0;
+    // scan-fix(C8): 切章必须把纵向档滚动落点归零。webtoonStartIndex 的唯一写点是 jumpToIndex,
+    // 而 TOC/上下章主路径都不经过它 ⇒ 重建的 List 按 initialIndex 落在旧章页位(新章更短则钳到末尾)。
+    // 保底切章路径自己在 .then 里补了 jumpToIndex(0),主路径漏了这枚;resume=true 时
+    // resumeOnOpen 随后会用 jumpToIndex 覆盖落点,这里先归零不影响续读。
+    this.webtoonStartIndex = 0;
+    this.pendingJumpIndex = -1;
     this.sliderPage = -1;
     // s31 第 2 条：换章 = 一条全新的无缝链条，上一串贴底追加的状态全部作废
     // （数据源、cells、pageIndex 上面已整体换新，这里补上本轮新加的那几枚）
@@ -4236,6 +4280,7 @@ export struct ReaderView {
         }
         .width(Dim.backHit)
         .height(Dim.backHit)
+        .accessibilityText('返回')
         .borderRadius(Dim.backHit / 2)
         .onClick(() => {
           // s10 第 4 条补口：进度落库是异步的，旧写法「发了不等」= 首次读某本书时新增的 history 行
@@ -4373,7 +4418,12 @@ export struct ReaderView {
           .loop(false)
           .vertical(false)
           .indicator(false)
+          // scan-fix(动画 P0 轮): 救活翻页曲线——SDK 默认 interpolatingSpring 不吃 duration
+          // (swiper.d.ts:1539-1541),旧 .duration(200) 从未生效,翻页手感实际由框架弹簧参数
+          // 决定且不可验收。显式给减速曲线后 200ms 才真正生效;若真机 A/B 认为弹簧默认
+          // 手感更好,删 .curve 行并保留注释说明(评估报告 P0 轮的验收判据)。
           .duration(200)
+          .curve(Anim.curveEaseOut())
           // s31 第 3 条：翻页动画进行中要同时有前一页 / 当前页 / 后一页在场，
           // 缓存不够时新页是边滑进来边解码 = 露出背景（自动阅读那帧黑的另一半原因）。
           // SDK 建议 1 到 2（swiper.d.ts:1612、1631），取上限 2。

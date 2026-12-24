@@ -48,6 +48,12 @@ struct ReaderPage {
    * 就会把上一本书的封面飞回详情页。
    */
   private heroReadyUrl: string = '';
+  /**
+   * scan-fix(L1)：浮层封面存活闸门 + 世代——页面销毁后 loadHero 的迟到回包
+   * 不得再进持有账本（setHero 的 retain 无对应 unpin ⇒ 位图永久滞留）。
+   */
+  private heroAlive: boolean = false;
+  private heroSeq: number = 0;
   /** 两枚定时器：飞行段 → 起淡出；淡出 → 出树。-1 = 空（同 pages/WebLoginPage.ets 的 timer 约定）。 */
   private heroFadeTimer: number = -1;
   private heroGoneTimer: number = -1;
@@ -74,6 +80,7 @@ struct ReaderPage {
   private exiting: boolean = false;
 
   aboutToAppear(): void {
+    this.heroAlive = true;
     try {
       const raw: Object = router.getParams();
       if (raw instanceof ReaderParams) {
@@ -137,8 +144,14 @@ struct ReaderPage {
     // s116fix 修①：这一发也带上图源 id。除了「该由插件取字节」这个正解之外，还有一个必须一致
     // 的理由：详情页头图（DetailCover）与这枚退场浮层画的是**同一张封面**，两边的缓存键必须
     // 同一把 —— 一边带 sourceId 一边不带会各存一份、各下一次，退场那一刻又多一条取图链路。
+    const seq: number = this.heroSeq + 1;
+    this.heroSeq = seq;
     ImageCache.getInstance().loadCover(url, this.params.sourceId)
       .then((pm: image.PixelMap): void => {
+        // scan-fix(L1)：页面销毁后迟到的回包不接（不 retain，交缓存 LRU 释放）
+        if (!this.heroAlive || seq !== this.heroSeq) {
+          return;
+        }
         this.setHero(pm, url);
       })
       .catch((_e: Object): void => {
@@ -148,6 +161,11 @@ struct ReaderPage {
 
   /** 挂载/摘除唯一入口：retain 在前、unpin 在后（pages/DetailPage.ets 的 DetailCover.setShown 同款式）。 */
   private setHero(next: image.PixelMap | undefined, url: string): void {
+    // scan-fix(L2)：同实例短路（调用方 :134 的前置判定只守「已在手同 url」这一条路，
+    // 这里是持有账本层面的最后防线：同实例重复 retain 会让计数只增不减）。
+    if (next !== undefined && next === this.heldHero) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.heldHero;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -331,6 +349,9 @@ struct ReaderPage {
    * 不清就会在页面销毁后回调状态写入；位图也必须在这里解持有（否则这一张永久进不了淘汰）。
    */
   aboutToDisappear(): void {
+    // scan-fix(L1)：先关存活闸并抬世代，在途 loadHero 的迟到回包从此不进持有账本
+    this.heroAlive = false;
+    this.heroSeq = this.heroSeq + 1;
     if (this.heroFadeTimer >= 0) {
       clearTimeout(this.heroFadeTimer);
       this.heroFadeTimer = -1;

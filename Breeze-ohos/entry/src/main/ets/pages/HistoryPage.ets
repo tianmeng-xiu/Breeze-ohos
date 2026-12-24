@@ -60,7 +60,9 @@ struct HistoryRowItem {
         coverUrl: this.coverUrl,
         sourceId: this.sourceId,
         w: 44,
-        h: 58
+        h: 58,
+        // scan-fix(动画 P0 轮): 封面淡入全站统一口径
+        fade: true
       })
         .margin({ right: 12 })
 

@@ -101,6 +101,12 @@ struct CacheManagerPage {
     this.scan();
   }
 
+  aboutToDisappear(): void {
+    // scan-fix(P3-10): 清点不随页面销毁取消——旧写法只有 scanSeq 防状态错位,页面出栈后
+    // 在途的 diskUsageAsync/scan 结果仍会写回已销毁组件的 @State。抬代数让在途结果全部作废。
+    this.scanSeq = this.scanSeq + 1;
+  }
+
   onPageShow(): void {
     // 从插件管理页删了插件回来等场景补一轮；aboutToAppear 已经跑过第一轮，这里不重复读设置
     this.scan();
@@ -406,6 +412,9 @@ struct CacheManagerPage {
               this.ManageRow('图片缓存上限', (): string => this.limitText(), false, (): void => {
                 this.onLimitTap();
               })
+              // scan-fix(C19) 警示:第三实参是 @Builder 标量快照(同 SettingPage「放大后点按平移」
+              // 那行的警示);写库失败时 onAutoCleanTap 只 toast,Toggle 视觉与落盘值不符。
+              // 评估 P3 潜伏,根治 = 转独立 @Component+@Prop,本轮不扩大。
               this.SwitchRow('自动清理', '启动时检查一次，超过上限就删最旧的', this.autoClean,
                 (): void => {
                   this.onAutoCleanTap();

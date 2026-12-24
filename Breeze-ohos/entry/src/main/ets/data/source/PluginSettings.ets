@@ -191,12 +191,19 @@ function em(e: Object): string {
 
 /** 超时包裹（三方 getInfo 会自己发请求，30s 的引擎超时对 UI 太久）。 */
 function withTimeout<T>(p: Promise<T>, ms: number, tag: string): Promise<T> {
+  // scan-fix(P3-13): race 落定即 clearTimeout——旧写法计时器挂到点才 reject 一个已 settle 的
+  // promise（no-op、无功能影响），但与 ImageCache.withTimeout 批评并修掉的旧写法同款，统一成 clear 版。
   return Promise.race([
     p,
     new Promise<T>((_resolve: (v: T) => void, reject: (err: Error) => void): void => {
-      setTimeout((): void => {
+      const timer: number = setTimeout((): void => {
         reject(new Error(tag + ' timeout ' + ms + 'ms'));
       }, ms);
+      p.then((): void => {
+        clearTimeout(timer);
+      }).catch((): void => {
+        clearTimeout(timer);
+      });
     })
   ]);
 }
@@ -310,9 +317,16 @@ export class PluginSettings {
       const options: preferences.Options = { name: PREF_NAME };
       PluginSettings.prefsPromise = preferences.getPreferences(context, options);
     }
-    const p: preferences.Preferences = await PluginSettings.prefsPromise;
-    PluginSettings.prefsInstance = p;
-    return p;
+    // scan-fix(C14): 失败置 null 允许重试——旧写法把 rejected promise 永久缓存,
+    // 之后所有设置读写直到杀进程都失败(对照 PreferenceStore.init / DbHelper.init 的失败重试机制)。
+    try {
+      const p: preferences.Preferences = await PluginSettings.prefsPromise;
+      PluginSettings.prefsInstance = p;
+      return p;
+    } catch (e) {
+      PluginSettings.prefsPromise = null;
+      throw e as Error;
+    }
   }
 
   /**

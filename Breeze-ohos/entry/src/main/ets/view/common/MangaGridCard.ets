@@ -62,17 +62,30 @@ export struct MangaGridCard {
    * 不抛异常也不留日志（阅读器上的同款缺陷就是那条黑区）。
    */
   private held: image.PixelMap | undefined = undefined;
+  /**
+   * scan-fix(L1/L2)：存活闸门 + 载入世代（与 CoverImage 同款，两处纪律同步改）。
+   * 销毁后迟到回包再 retain 会永久钉住位图（pinned 无容量闸）；换地址后旧链后到会盖新链。
+   */
+  private alive: boolean = false;
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.alive = true;
     this.load();
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
+    this.loadSeq = this.loadSeq + 1;
     this.setShown(undefined);
   }
 
   /** 挂载/摘除唯一入口：retain 在前、unpin 在后，再把值喂给 @State。 */
   private setShown(next: image.PixelMap | undefined): void {
+    // scan-fix(L2)：同实例短路（单飞合流同枚 PixelMap 双 retain ⇒ 计数卡 2 不回落）。
+    if (next !== undefined && next === this.held) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.held;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -98,8 +111,14 @@ export struct MangaGridCard {
       this.failed = true;
       return;
     }
+    const seq: number = this.loadSeq + 1;
+    this.loadSeq = seq;
     try {
       const map: image.PixelMap = await ImageCache.getInstance().loadCover(this.coverUrl, this.sourceId);
+      // scan-fix(L1)：销毁后/已被新链取代的迟到回包一律不接（不 retain，交缓存 LRU 释放）。
+      if (!this.alive || seq !== this.loadSeq) {
+        return;
+      }
       this.setShown(map);
     } catch (err) {
       const e = err as BusinessError;
@@ -118,6 +137,8 @@ export struct MangaGridCard {
             .height('100%')
             .objectFit(ImageFit.Cover)
             .draggable(false)
+            // scan-fix(动画 P0 轮): 搜索卡封面淡入,与 CoverImage fade:true / 书架同口径
+            .contentTransition(ContentTransitionEffect.OPACITY)
         } else if (this.failed) {
           // s124 需求 2：这一支以前不存在（failed 只记不渲染）⇒ 用户看到的是白屏
           SourceCover({

@@ -152,20 +152,22 @@ export class HttpClient {
       res = await req.request(url, options);
     } catch (err) {
       const be = err as BusinessError;
-      Logger.e('网络请求失败 ' + url + ' code=' + be.code + ' message=' + be.message);
+      // scan-fix(C18): URL 脱敏(只留 host+path,查询串含用户搜索词)
+      Logger.e('网络请求失败 ' + this.urlForLog(url) + ' code=' + be.code + ' message=' + be.message);
       throw new Error('网络请求失败(' + be.code + ')：' + (be.message ? be.message : '请检查网络连接'));
     } finally {
       req.destroy();
     }
     if (res === null) {
-      throw new Error('网络请求未返回结果：' + url);
+      throw new Error('网络请求未返回结果：' + this.urlForLog(url));
     }
 
     const code: number = res.responseCode;
     if (code < 200 || code >= 300) {
       const preview: string = this.previewOf(res);
-      Logger.e('HTTP ' + code + ' ' + url + ' ' + preview);
-      throw new HttpStatusError(code, '请求失败 HTTP ' + code + '：' + url, preview);
+      // scan-fix(C18): 日志行去掉 preview(响应体片段可能含敏感字段);URL 脱敏
+      Logger.e('HTTP ' + code + ' ' + this.urlForLog(url));
+      throw new HttpStatusError(code, '请求失败 HTTP ' + code + '：' + this.urlForLog(url), preview);
     }
 
     // 回写 Cookie（失败不影响本次请求）
@@ -178,6 +180,23 @@ export class HttpClient {
       }
     }
     return res;
+  }
+
+  /**
+   * scan-fix(C18): 日志/错误文案脱敏——查询串里带用户搜索词与作品号,响应体片段可能含
+   * token/会话字段(hilog 可被读取)。只留 scheme+host+path;preview 不再进日志行。
+   */
+  private urlForLog(url: string): string {
+    let cut: number = url.length;
+    const q: number = url.indexOf('?');
+    if (q >= 0 && q < cut) {
+      cut = q;
+    }
+    const h: number = url.indexOf('#');
+    if (h >= 0 && h < cut) {
+      cut = h;
+    }
+    return url.substring(0, cut);
   }
 
   private buildHeaderMap(url: string, extra: Map<string, string> | undefined, hasBody: boolean): Map<string, string> {

@@ -60,17 +60,34 @@ export struct CoverImage {
    * 淘汰都不该 release 仍在显示的那一张，否则 Image 画整幅纯黑且不抛异常不留日志。
    */
   private held: image.PixelMap | undefined = undefined;
+  /**
+   * scan-fix(L1/L2)：存活闸门 + 载入世代。
+   * ① 组件销毁后迟到的回包**不得再进持有账本**（retain 无对应 unpin ⇒ pinned 计数只增不减、
+   *    位图永久滞留——诊断 16 号行 pin= 单调上升就是这个指纹）；缓存自身的 LRU 会释放它，
+   *    组件侧直接不接即可。
+   * ② 换地址/换图源重取时旧链后到不得盖新链（世代不符即弃）。
+   */
+  private alive: boolean = false;
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.alive = true;
     this.load();
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
+    this.loadSeq = this.loadSeq + 1;
     this.setShown(undefined);
   }
 
   /** 挂载/摘除唯一入口：retain 在前、unpin 在后，再把值喂给 @State。 */
   private setShown(next: image.PixelMap | undefined): void {
+    // scan-fix(L2)：同实例短路——单飞合流可能让两条链拿到同一枚 PixelMap 先后 setShown，
+    // 不短路则 retain 计数卡 2 不回落（ReaderPage.loadHero 早有此守卫，全仓 7 份拷贝补齐）。
+    if (next !== undefined && next === this.held) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.held;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -96,8 +113,14 @@ export struct CoverImage {
       this.failed = true;
       return;
     }
+    const seq: number = this.loadSeq + 1;
+    this.loadSeq = seq;
     try {
       const map: image.PixelMap = await ImageCache.getInstance().loadCover(this.coverUrl, this.sourceId);
+      // scan-fix(L1)：销毁后/已被新链取代的迟到回包一律不接（不 retain，交缓存 LRU 释放）。
+      if (!this.alive || seq !== this.loadSeq) {
+        return;
+      }
       this.setShown(map);
     } catch (err) {
       // s124 需求 2：封面取不到 ⇒ 铺图源默认封面（原来是留底色 = 用户眼里的「白屏」），

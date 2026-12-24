@@ -132,7 +132,9 @@ export struct HomePage {
         sourceId: item.sourceId,
         w: 96,
         h: 128,
-        radius: Dim.coverRadius
+        radius: Dim.coverRadius,
+        // scan-fix(动画 P0 轮): 封面淡入全站统一口径(书架/发现页早有,这里与历史页补齐)
+        fade: true
       })
 
       Text(item.title)

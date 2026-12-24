@@ -513,17 +513,31 @@ struct PluginIcon {
    * 不抛异常也不留日志（阅读器上的同款缺陷就是那条黑区）。
    */
   private held: image.PixelMap | undefined = undefined;
+  /**
+   * scan-fix(L1)：存活闸门 + 载入世代——销毁/换图标后迟到回包不进持有账本
+   * （retain 无对应 unpin ⇒ pinned 只增不减）。诊断记账（begin/ok/failTry 恒等式）照旧，
+   * 只跳过显示侧接纳，避免动诊断口径。
+   */
+  private alive: boolean = false;
+  private loadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.alive = true;
     this.load();
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
+    this.loadSeq = this.loadSeq + 1;
     this.setShown(undefined);
   }
 
   /** 挂载/摘除唯一入口：retain 在前、unpin 在后，再把值喂给 @State。 */
   private setShown(next: image.PixelMap | undefined): void {
+    // scan-fix(L2)：同实例短路（单飞合流同枚 PixelMap 双 retain ⇒ 计数卡 2 不回落）。
+    if (next !== undefined && next === this.held) {
+      return;
+    }
     const prev: image.PixelMap | undefined = this.held;
     if (next !== undefined) {
       ImageCache.getInstance().retain(next);
@@ -564,11 +578,16 @@ struct PluginIcon {
     // s14 第 4 条 R1 的口径不变（补跑一次、失败不弹错、下面 catch 走占位），
     // s125 P14 只把「每枚各跑一次」收成「每进程跑一次」，见 ensureIconCacheReady。
     await ensureIconCacheReady(getContext(this) as common.UIAbilityContext);
+    const seq: number = this.loadSeq + 1;
+    this.loadSeq = seq;
     let lastTag: string = '';
     try {
       // PixelMap 由 ImageCache 持有，调用方不得 release（同 MangaGridCard 口径）
       const direct: image.PixelMap = await ImageCache.getInstance().load(this.iconUrl);
-      this.setShown(direct);
+      // scan-fix(L1)：销毁/换图标后迟到回包不进持有账本；诊断 ok 档照记（恒等式不动）
+      if (this.alive && seq === this.loadSeq) {
+        this.setShown(direct);
+      }
       PluginIconDiag.ok(host, false);
       return;
     } catch (e) {
@@ -584,7 +603,10 @@ struct PluginIcon {
       for (let i = 0; i < alts.length; i++) {
         try {
           const via: image.PixelMap = await ImageCache.getInstance().load(alts[i]);
-          this.setShown(via);
+          // scan-fix(L1)：同直链腿的存活/世代闸门
+          if (this.alive && seq === this.loadSeq) {
+            this.setShown(via);
+          }
           PluginIconDiag.ok(host, true);
           Logger.i('[PluginManager] 图标经镜像档取回: ' + iconHostOf(alts[i]));
           return;
@@ -1689,6 +1711,7 @@ export struct PluginManagerView {
                   .fontSize(Dim.iconSm + 4)
                   .fontColor([row.state === 'missing' ? Theme.text3(this.isDark) : Theme.text2(this.isDark)])
                   .margin({ left: 10 })
+                  .accessibilityText('插件设置')
                   .onClick((): void => {
                     this.openSettings(row);
                   })
@@ -1698,6 +1721,7 @@ export struct PluginManagerView {
                   .backgroundColor(Theme.error)
                   .enabled(!this.busy)
                   .margin({ left: 6 })
+                  .accessibilityText('删除插件')
                   .onClick((): void => {
                     this.deleteRow(row);
                   })
@@ -1723,7 +1747,11 @@ export struct PluginManagerView {
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 6 })
           }
           .transition(index < Anim.staggerCap ? Anim.staggerIn(index) : Anim.plainIn())
-        }, (row: PluginRow) => row.localFile + '|' + row.state + '|' + row.loaded + '|' + row.enabled + '|' + row.latest)
+        }, (row: PluginRow) => row.localFile + '|' + row.state + '|' + row.loaded + '|' + row.enabled + '|' + row.latest
+          // scan-fix(C10): key 必须含 iconUrl——页内回填(applyIndexIconsToRows)改的是 row.iconUrl
+          // + rows.slice(),key 不含它 ⇒ 复用项不重建、PluginIcon 的 @Prop 停在空串,
+          // 「当场关联即时显示」在页内是死代码(只有落盘后下次进页才有图标)。
+          + '|' + row.iconUrl)
       }
       .width('100%')
       .layoutWeight(1)

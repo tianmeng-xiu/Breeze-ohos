@@ -116,6 +116,11 @@ export class PluginInit {
       return;
     }
     PluginInit.done.delete(uuid);
+    // scan-fix(C12): 连同上一轮的 states 记录一起清——stateOf 优先读 states，若返回上一轮的
+    // 'ok'，awaitInitReady 会立即放行 ⇒ 插件更新/重挂 init 后的首批数据调用不再等新 init
+    // （内存态刚被洗掉、端点池正在重建，调用撞进冷窗 = s50「排行榜首次点击必失败」的复发路径）。
+    // kickInit 用 finishedAt 锚定绕开了同一个坑，awaitInitReady 这边补齐。
+    PluginInit.states.delete(uuid);
     PluginInit.mark(uuid);
   }
 

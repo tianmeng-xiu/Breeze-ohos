@@ -208,16 +208,21 @@ export struct BookshelfPage {
           }
         }
         if (alive.length === 0) {
-          this.editing = false;
-          this.publishManaging();
-          this.selIds = [];
+          // scan-fix(C22): 收口到 exitEditing()——旧三行是绕过「管理态唯一退出路径」的第四处
+          // 逃逸(少了末尾 Anim.reportTopBar 重报 ⇒ 顶栏停在管理态残留档),exitEditing 同时
+          // 负责 setSelection 清理,语义完全覆盖。
+          this.exitEditing();
         } else if (alive.length !== this.selIds.length) {
           this.selIds = alive;
         }
       }
       // T3：顺手把阅读条数推给「更多」页行尾角标（本页已经查过 history，零额外开销；
       // 否则用户没进过阅读记录页时那一行会一直显示「未知」）
-      AppStorage.setOrCreate<number>('readHistoryCount', history.length);
+      // scan-fix(C20): 角标口径统一为权威计数(与 HistoryPage 显示过滤同判据),不再写原始 length
+      const displayable: number = await repo.countDisplayableHistory();
+      if (displayable >= 0) {
+        AppStorage.setOrCreate<number>('readHistoryCount', displayable);
+      }
     } catch (err) {
       const e = err as BusinessError;
       console.error(`[Bookshelf] load failed: code=${e.code} msg=${e.message}`);
@@ -497,7 +502,7 @@ export struct BookshelfPage {
   }
 
   @Builder
-  CoverCell(item: MangaSummary, progress: string) {
+  CoverCell(item: MangaSummary) {
     Column() {
       Stack({ alignContent: Alignment.BottomEnd }) {
         // s124 需求 2（用户 m00271）：没有封面 ⇒ 铺该图源的默认封面，不再兜 $r('app.media.ic_app')
@@ -588,9 +593,14 @@ export struct BookshelfPage {
           .position({ x: Gap.sm, y: Gap.sm })
         }
 
-        if (progress.length > 0) {
+        // scan-fix(C5): 进度角标改为在 build 体内**直读 progressMap**(节点级依赖)。
+        // 旧写法 progressText 在 ForEach itemGenerator 里算好、经 @Builder 标量入参传入 =
+        // 一次性快照;且 key 不含进度 ⇒ reload 换 progressMap 引用后子树不重建,
+        // 角标冻结在首渲染的页码(读到第 50 页回书架刷新,角标还是旧的)。
+        // 与 s127 选中徽标内联化同款修法:体内直读 @State ⇒ 引用一变即重建。
+        if (this.progressText(item.id).length > 0) {
           // re-ui：进度角标改成「胶囊 + 品牌淡光」，字号走 Caption_M，间距走 Gap/Rad 令牌
-          Text(progress)
+          Text(this.progressText(item.id))
             .fontSize(Type.captionM)
             .fontWeight(Type.captionLWeight)
             .fontColor(Theme.white)
@@ -725,7 +735,8 @@ export struct BookshelfPage {
             Grid(this.gridScroller) {
               ForEach(this.list, (item: MangaSummary, index: number) => {
                 GridItem() {
-                  this.CoverCell(item, this.progressText(item.id));
+                  // scan-fix(C5): progress 标量入参已删(见 CoverCell 内联说明)
+                  this.CoverCell(item);
                 }
                 // C6-③：网格项进场（A6 220ms + ease-out），滚动/刷新后新条目淡入上浮。
                 // re-ui：前 12 项走 Anim.staggerIn(index)（每行 26ms 错峰，首屏像"铺开"）；
