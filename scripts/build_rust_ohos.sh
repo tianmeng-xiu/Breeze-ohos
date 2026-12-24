@@ -102,7 +102,7 @@ echo "[rust] building $TARGET (release, build-std) ..."
 LOG_DIR="$ROOT_W/_tmp/build-logs"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/rust-ohos-$(date +%Y%m%d-%H%M%S).log"
-cargo +nightly-x86_64-pc-windows-gnu build -Zbuild-std --target "$TARGET" --release >"$LOG" 2>&1
+cargo +nightly-x86_64-pc-windows-gnu build -Zbuild-std --target "$TARGET" --release --locked >"$LOG" 2>&1
 RC=$?
 if [ $RC -ne 0 ]; then
   echo "[rust] FAILED (rc=$RC)  log: $LOG" >&2

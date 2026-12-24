@@ -80,6 +80,37 @@ for (const pkg of ['hvigor', 'hvigor-ohos-plugin']) {
   console.log('[link] ' + link + ' -> ' + target);
 }
 
+// scan-fix(B9): native 模块的类型声明 junction(<模块>/oh_modules/<name>.so ->
+// <模块>/src/main/cpp/types/<name>)此前是手工产物,新检出/CI 上 link_hvigor 不重建它,
+// 构建会因找不到 libbreeze_qjs_ohos 的 index.d.ts 失败。此处幂等补齐:
+// 仅当缺失或链接已断时创建;遇到真实目录/文件只警告、绝不覆盖。
+const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+const moduleDirs = fs.readdirSync(P).filter((d) => {
+  try { return fs.statSync(path.join(P, d, 'src', 'main', 'cpp', 'types')).isDirectory(); } catch { return false; }
+});
+for (const mod of moduleDirs) {
+  const typesRoot = path.join(P, mod, 'src', 'main', 'cpp', 'types');
+  for (const t of fs.readdirSync(typesRoot)) {
+    const target = path.join(typesRoot, t);
+    if (!fs.statSync(target).isDirectory()) continue;
+    const link = path.join(P, mod, 'oh_modules', t + '.so');
+    let st = null;
+    try { st = fs.lstatSync(link); } catch { /* absent */ }
+    if (st && !st.isSymbolicLink()) {
+      console.warn('[link] ' + link + ' 已存在且不是链接,跳过(不覆盖)');
+      continue;
+    }
+    if (st && fs.existsSync(link)) {
+      console.log('[link] ' + link + ' 已就绪');
+      continue;
+    }
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    if (st) { try { fs.unlinkSync(link); } catch { /* broken link */ } }
+    fs.symlinkSync(target, link, linkType);
+    console.log('[link] ' + link + ' -> ' + target);
+  }
+}
+
 // --- 5. 版本校验
 const problems = [];
 if (sdkPlatform && compileSdkVersion && compileSdkVersion !== sdkPlatform) {
@@ -87,6 +118,18 @@ if (sdkPlatform && compileSdkVersion && compileSdkVersion !== sdkPlatform) {
 }
 if (modelVersion && sdkPlatform && modelVersion !== sdkPlatform) {
   problems.push('oh-package modelVersion=' + modelVersion + ' but CLI SDK platformVersion=' + sdkPlatform + ' (hvigor 要求两者相等)');
+}
+// scan-fix(B7): 「三件套必须完全相等」(BUILD_ENV.md:45)的旧门禁只盖了 2/3——
+// compatibleSdkVersion 只打印不比对、hvigor-config.json5 的 modelVersion 从不校验,
+// 漂移能穿过门禁到 hvigor 深处才以更难读的报错炸出来。此处补齐两条相等性断言。
+if (compatibleSdkVersion && sdkPlatform && compatibleSdkVersion !== sdkPlatform) {
+  problems.push('compatibleSdkVersion=' + compatibleSdkVersion + ' but CLI SDK platformVersion=' + sdkPlatform + ' (三件套须相等)');
+}
+if (modelVersion && fs.existsSync(hvCfg)) {
+  const hvModel = pick(/"modelVersion"\s*:\s*"([^"]+)"/, readText(hvCfg));
+  if (hvModel && hvModel !== modelVersion) {
+    problems.push('hvigor-config modelVersion=' + hvModel + ' but oh-package modelVersion=' + modelVersion + ' (三件套须相等)');
+  }
 }
 console.log('[link] sdk apiVersion=' + sdkApi + ' platformVersion=' + sdkPlatform +
   ' | project modelVersion=' + modelVersion + ' compileSdkVersion=' + compileSdkVersion +

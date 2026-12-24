@@ -64,7 +64,24 @@ export NODE_OPTIONS="--require $OHOS_ROOT/scripts/spawn-shim.cjs"
 # 调试时可打开子进程命令日志（JSONL）
 # export HVIGOR_SPAWN_LOG="$OHOS_ROOT/_tmp/spawn.log"
 
-export PATH="$DEVECO_NODE_HOME:${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
+# scan-fix(B1): MSYS 向原生子进程导出 PATH 时**按冒号切分**,Windows 形条目(盘符+斜杠形态)会被
+# 撕成「盘符碎片」+ 剩余段再按 MSYS root 重新生根 ⇒ 这条注入从初始提交起就没生效过
+# (根因取证见 docs/BUILD_ENV.md:10;干净机器上 bash 线出包必倒在 PackageHap 的 spawn java ENOENT)。
+# 修法:进 PATH 前先转成 MSYS 形(正斜杠 Unix 形态),MSYS 导出给原生子进程时会自动转回 Windows 形。
+# (pwsh 线 build_hap.ps1 不走这里,它的 PATH 注入是 PowerShell 语义、无此问题。)
+_ohos_to_msys() {
+  local p="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -u "$p"
+    return
+  fi
+  if [[ "$p" =~ ^([A-Za-z]):/(.*)$ ]]; then
+    printf '/%s/%s' "${BASH_REMATCH[1],,}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "$p"
+  fi
+}
+export PATH="$(_ohos_to_msys "$DEVECO_NODE_HOME"):${JAVA_HOME:+$(_ohos_to_msys "$JAVA_HOME")/bin:}$PATH"
 
 mkdir -p "$HVIGOR_USER_HOME" "$npm_config_cache" 2>/dev/null
 

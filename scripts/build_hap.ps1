@@ -8,7 +8,17 @@ param(
     [switch]$Clean
 )
 $ErrorActionPreference = "Stop"
-if ($JavaHome) { $env:JAVA_HOME = $JavaHome -replace '\\', '/' }
+if ($JavaHome) {
+    # scan-fix(B2): 参数校验——历史台账(BUILD_ENV.md §122/§128)记录过两次「传相对路径
+    # -JavaHome ⇒ spawn java ENOENT」的再犯。解析成绝对路径 + 查 bin/java.exe 存在,
+    # 不合法立刻报错退出,而不是让它在 hvigor 深处以最难读的方式炸出来。
+    $Resolved = (Resolve-Path $JavaHome -ErrorAction SilentlyContinue).Path
+    if (-not $Resolved -or -not (Test-Path "$Resolved/bin/java.exe")) {
+        Write-Error "JAVA_HOME 参数无效(不存在或缺 bin/java.exe): $JavaHome"
+        exit 2
+    }
+    $env:JAVA_HOME = $Resolved -replace '\\', '/'
+}
 
 # 仓库根从脚本位置推导（$PSScriptRoot = 本文件所在的 scripts/），不写死盘符。
 # 要指向别处：pwsh -File scripts/build_hap.ps1 -Root D:/work/breeze

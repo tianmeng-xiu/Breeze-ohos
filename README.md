@@ -274,7 +274,7 @@ pwsh -File scripts/build_hap.ps1 -Project Breeze-ohos -Mode release
 ### 自检脚本
 
 ```sh
-node scripts/check_imports.cjs     # ArkTS import 图与循环依赖
+node scripts/check_imports.cjs     # ArkTS 相对具名 import 的目标/导出存在性检查(scan-fix(B8): 旧文案「import 图与循环依赖」超出实现,环检测没有)
 node scripts/so_names_check.cjs    # 引擎导出名逐项校验（19/19）
 node scripts/hap_list.cjs <hap>    # 逐 entry 列大小与 sha256
 ```

@@ -48,17 +48,26 @@ lines.push(`TMPDIR = ${Q(TMPD)}`);
 lines.push(`CC = ${Q(`${NDK}/llvm/bin/clang.exe`)}`);
 lines.push(`CXX = ${Q(`${NDK}/llvm/bin/clang++.exe`)}`);
 lines.push(`AR = ${Q(`${NDK}/llvm/bin/llvm-ar.exe`)}`);
-lines.push(`CC_aarch64_unknown_linux_ohos = ${Q(`${NDK}/llvm/bin/clang.exe`)}`);
-lines.push(`CXX_aarch64_unknown_linux_ohos = ${Q(`${NDK}/llvm/bin/clang++.exe`)}`);
-lines.push(`AR_aarch64_unknown_linux_ohos = ${Q(`${NDK}/llvm/bin/llvm-ar.exe`)}`);
-lines.push('CC_aarch64_unknown_linux_ohos_ar = "llvm-ar"');
-const xflags = `--target=${TARGET} --sysroot=${SYSROOT} -D__MUSL__`;
-lines.push(`CFLAGS_${TARGET.replace(/-/g, '_')} = ${Q(xflags)}`);
-lines.push(`CXXFLAGS_${TARGET.replace(/-/g, '_')} = ${Q(xflags)}`);
+// scan-fix: 双目标——aarch64(正式/发版通路,真机)+ x86_64(模拟器调试目标:
+// 镜像 abilist 纯 x86_64,arm64 hap 会被 bm 以错误码 9568347 拒装)。
+// 宿主的 CFLAGS_x86_64_pc_windows_gnu(mingw 头)与目标无关,留在循环外。
+const TARGETS = [TARGET, 'x86_64-unknown-linux-ohos'];
+for (const t of TARGETS) {
+  const tkey = t.replace(/-/g, '_');
+  lines.push(`CC_${tkey} = ${Q(`${NDK}/llvm/bin/clang.exe`)}`);
+  lines.push(`CXX_${tkey} = ${Q(`${NDK}/llvm/bin/clang++.exe`)}`);
+  lines.push(`AR_${tkey} = ${Q(`${NDK}/llvm/bin/llvm-ar.exe`)}`);
+  if (t === TARGET) {
+    lines.push(`CC_${tkey}_ar = "llvm-ar"`);
+  }
+  const xflags = `--target=${t} --sysroot=${SYSROOT} -D__MUSL__`;
+  lines.push(`CFLAGS_${tkey} = ${Q(xflags)}`);
+  lines.push(`CXXFLAGS_${tkey} = ${Q(xflags)}`);
+  lines.push(`BINDGEN_EXTRA_CLANG_ARGS_${tkey} = ${Q(xflags)}`);
+}
 lines.push(`CFLAGS_x86_64_pc_windows_gnu = ${Q(`-isystem ${MINGW_INC}`)}`);
 lines.push(`CXXFLAGS_x86_64_pc_windows_gnu = ${Q(`-isystem ${MINGW_INC}`)}`);
 lines.push(`LIBCLANG_PATH = ${Q(`${NDK}/llvm/lib`)}`);
-lines.push(`BINDGEN_EXTRA_CLANG_ARGS_${TARGET.replace(/-/g, '_')} = ${Q(xflags)}`);
 if (CAINFO) lines.push(`GIT_SSL_CAINFO = ${Q(CAINFO)}`);
 // git-fetch-with-cli 需要走 git 可执行文件；镜像与 http 调参随本机网络环境而定，故不进 config.toml
 let gi = 0;
@@ -71,11 +80,13 @@ gitCfg('http.lowSpeedLimit', '0');
 gitCfg('http.lowSpeedTime', '999999');
 lines.push(`GIT_CONFIG_COUNT = "${gi}"`);
 lines.push('');
-lines.push(`[target.${TARGET}]`);
-lines.push(`linker = ${Q(`${NDK}/llvm/bin/clang.exe`)}`);
-lines.push('rustflags = [');
-lines.push(`  "-C", "link-arg=--sysroot=${SYSROOT}",`);
-lines.push(']');
+for (const t of TARGETS) {
+  lines.push(`[target.${t}]`);
+  lines.push(`linker = ${Q(`${NDK}/llvm/bin/clang.exe`)}`);
+  lines.push('rustflags = [');
+  lines.push(`  "-C", "link-arg=--sysroot=${SYSROOT}",`);
+  lines.push(']');
+}
 const text = lines.join('\n') + '\n';
 
 const cargoDir = path.join(ROOT, 'breeze_qjs_ohos', '.cargo');
