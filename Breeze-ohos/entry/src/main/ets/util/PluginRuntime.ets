@@ -78,7 +78,10 @@ export function engineProbe(): string {
   const want: string[] = ['init', 'diagnostics', 'stats', 'registerHostCallback', 'unregisterHostCallback',
     'resolveBridgeCallback', 'rejectBridgeCallback', 'cancelTask', 'evalScript', 'bundleLoad', 'bundleCall',
     'bundleCallBytes', 'bundleCallOnce', 'bundleUnload', 'bundleList', 'selftest',
-    'bundleLoadFromPath', 'pluginRemoveFile', 'pluginScanDir'];
+    'bundleLoadFromPath', 'pluginRemoveFile', 'pluginScanDir',
+    // scan-fix(真机 dev report 2026-12-24):F7 加 cacheFlush 后导出表=20,探针清单漏了它
+    // ⇒ ownKeys 里明明有 cacheFlush 而 present=19/19「全绿」,第 20 个导出断没断看不见。
+    'cacheFlush'];
   const present: string[] = [];
   const missing: string[] = [];
   for (let i = 0; i < want.length; i++) {
@@ -89,7 +92,7 @@ export function engineProbe(): string {
       missing.push(k);
     }
   }
-  return 'ownKeys=[' + keys.join(',') + '] present=' + present.length + '/19 [' + present.join(',')
+  return 'ownKeys=[' + keys.join(',') + '] present=' + present.length + '/' + want.length + ' [' + present.join(',')
     + '] missing=[' + missing.join(',') + ']';
 }
 
