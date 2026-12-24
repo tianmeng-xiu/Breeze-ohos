@@ -79,6 +79,30 @@ export function isGifBytes(buf: ArrayBuffer): boolean {
   return b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38; // 'GIF8'
 }
 
+// ------------------------------------------------------------------ 裁决环（dev report 面板取证）
+//
+// 真机反馈 2026-12-24:「把反混淆裁决直接放进 dev report 面板,我直接复制发给你」。
+// 进程级环形缓冲(不落盘、不含 PII:只有章节号 / 图 URL 末段 / 计数 / 裁决),留最近 24 条。
+// 判读:forced/detected = 已写回;vetoed = 重排后纵向不连续总量上升>5%(疑非倒序分块方案,
+// 未写回);not-scrambled = detect 自证否决;skip-* = 未动手(原因在串里)。
+const VERDICT_RING_MAX: number = 24;
+const verdictRing: string[] = [];
+
+function recordVerdict(entry: string): void {
+  verdictRing.push(entry);
+  if (verdictRing.length > VERDICT_RING_MAX) {
+    verdictRing.splice(0, verdictRing.length - VERDICT_RING_MAX);
+  }
+}
+
+/** 裁决环原文(面板 27 行 / 复制 JSON 用);空环给引导文案。 */
+export function deobfVerdictHint(): string {
+  if (verdictRing.length === 0) {
+    return '(空:本进程还没发生过反混淆——先翻几页 JM 系图源再开面板)';
+  }
+  return verdictRing.join(' | ');
+}
+
 /** 判据：手动开关优先，其次 uuid 白名单，最后插件 isJm 探测结果。 */
 export function shouldDeobfuscate(mode: string, uuid: string, probedIsJm: boolean): boolean {
   if (mode === JmMode.OFF) {
@@ -234,8 +258,11 @@ export async function deobfuscatePixelMap(
     if (!isFinite(epsId)) {
       return '';
     }
-    const num: number = segmentationNum(epsId, pictureNameOf(url));
+    const pic: string = pictureNameOf(url);
+    const num: number = segmentationNum(epsId, pic);
+    const tag: string = chapterIdStr + '/' + pic.slice(Math.max(0, pic.length - 12));
     if (num <= 1) {
+      recordVerdict(tag + ' - - - => skip-num<=1');
       return '';
     }
     const info: image.ImageInfo = pm.getImageInfoSync();
@@ -249,6 +276,7 @@ export async function deobfuscatePixelMap(
     // stride 假设：RGBA_8888 无行填充。不等就不动（上游 RgbImage 一定无填充，PixelMap 不保证）。
     if (totalBytes !== rowBytes * h) {
       Logger.w('反混淆跳过：stride 非 w*4（bytes=' + totalBytes + ' w=' + w + ' h=' + h + '）');
+      recordVerdict(tag + ' ' + intent + ' n=' + num + ' - - => skip-stride');
       return '';
     }
     const src: ArrayBuffer = new ArrayBuffer(totalBytes);
@@ -261,6 +289,7 @@ export async function deobfuscatePixelMap(
     // keepRearranged 直接否），只有 force 档会把全零写回去，所以这里两档一律先自证再动手。
     if (allZero(sv)) {
       Logger.w('反混淆跳过：像素读回全零（不写回，避免造出纯黑页）');
+      recordVerdict(tag + ' ' + intent + ' n=' + num + ' - - => skip-zero');
       return '';
     }
 
@@ -270,17 +299,19 @@ export async function deobfuscatePixelMap(
     const dv: Uint8Array = new Uint8Array(dst);
     if (!rearrangeBlocks(sv, dv, h, num, rowBytes)) {
       Logger.w('反混淆跳过：块越界');
+      recordVerdict(tag + ' ' + intent + ' n=' + num + ' - - => skip-bounds');
       return '';
     }
     const after: number = totalRowDiff(dv, w, h, rowBytes);
 
+    const ba: string = ' n=' + num + ' b=' + before.toFixed(1) + ' a=' + after.toFixed(1);
     if (intent === 'detect') {
       if (!keepRearranged(before, after)) {
-        Logger.i('反混淆裁决 detect not-scrambled：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
+        recordVerdict(tag + ' ' + intent + ba + ' => not-scrambled');
         return 'not-scrambled';
       }
       await pm.writeBufferToPixels(dst);
-      Logger.i('反混淆裁决 detect detected：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
+      recordVerdict(tag + ' ' + intent + ba + ' => detected');
       return 'detected';
     }
     // scan-fix(真机反馈 2026-12-24「部分 jm 反混淆错误」):force 档原先无条件写回 —— 若该插件的图
@@ -289,15 +320,16 @@ export async function deobfuscatePixelMap(
     // 产物(对称性:真混淆图重排必下降,见 keepRearranged 注释),此时写回=造花屏,弃。
     // 真混淆图走 force 必是下降或持平(增益<0.5% 的均匀页重排与否肉眼无别),不受否决影响。
     if (after > before * 1.05) {
-      Logger.i('反混淆裁决 force vetoed：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1) + '（重排变差,疑非倒序分块方案,不写回）');
+      recordVerdict(tag + ' ' + intent + ba + ' => vetoed（重排变差,疑非倒序分块方案,不写回）');
       return '';
     }
     await pm.writeBufferToPixels(dst);
-    Logger.i('反混淆裁决 force forced：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
+    recordVerdict(tag + ' ' + intent + ba + ' => forced');
     return 'forced';
   } catch (err) {
     const be = err as BusinessError;
     Logger.w('反混淆失败 code=' + be.code + ' message=' + be.message);
+    recordVerdict(chapterIdStr + ' - - - => skip-err:' + be.message.slice(0, 40));
     return '';
   }
 }

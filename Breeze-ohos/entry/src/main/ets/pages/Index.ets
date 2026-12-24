@@ -42,6 +42,7 @@ import { PluginInit } from '../util/PluginInit';
 import { JmRaceDiag } from '../util/JmRaceDiag';
 import { SourceManager } from '../data/source/SourceManager';
 import { CacheAudit } from '../data/image/CacheAudit';
+import { deobfVerdictHint } from '../data/image/JmDeobfuscate';
 
 /** rawfile 路径（不带 rawfile/ 前缀）。real.bundle.cjs 可选：缺则面板第 7 项 SKIP。 */
 const RAW_SELFTEST: string = 'plugins/selftest.bundle.cjs';
@@ -107,6 +108,8 @@ class DiagReport {
   builtinSources: string = '';
   /** 26 cacheAudit（s58）：缓存清点与削峰的计数读数（纯观测，不含任何路径与文件名）。 */
   cacheAudit: string = '';
+  /** 27 jmDeobf（真机反馈 2026-12-24）：反混淆裁决环原文（每页 intent/num/before/after/裁决）。 */
+  jmDeobf: string = '';
   storageRoot: string = '';
   verdict: string = '';
   items: DiagItem[] = [];
@@ -279,6 +282,8 @@ struct Index {
   private diagBuiltIn: string = '';
   /** 26 cacheAudit 行原文（s58）：CacheAudit.hint()，现算不落盘。 */
   private diagCache: string = '';
+  /** 27 jmDeobf 行原文（真机反馈 2026-12-24）：deobfVerdictHint() 裁决环，现算不落盘。 */
+  private diagDeobf: string = '';
 
   /** 诊断面板显隐（用户 m02396 硬约束：不许压屏幕顶部 ⇒ 改底部弹层 + 可收起）。 */
   @State diagOpen: boolean = true;
@@ -1282,6 +1287,19 @@ struct Index {
       pushFixed(26, 'cacheAudit', 'INFO', 'unavailable: ' + em(e as Object), 200);
     }
 
+    // ---- 27 jmDeobf（真机反馈 2026-12-24）：反混淆裁决环原文（INFO 不计入 verdict）。
+    //      判读：forced/detected = 已写回；vetoed = 重排后纵向不连续总量上升>5%（疑非倒序分块
+    //      方案，未写回）；not-scrambled = detect 自证否决；skip-* = 未动手（原因在串尾）。
+    //      计数是进程累计：先翻几页 JM 系图源再开面板，否则是引导文案。
+    try {
+      const dhint: string = deobfVerdictHint();
+      this.diagDeobf = dhint;
+      pushFixed(27, 'jmDeobf', 'INFO', dhint, 2400);
+    } catch (e) {
+      this.diagDeobf = 'throw: ' + em(e as Object);
+      pushFixed(27, 'jmDeobf', 'INFO', 'unavailable: ' + em(e as Object), 200);
+    }
+
     // ---- 总判定 + 可复制 JSON。S4 起前缀 S4（判定 12 项：S2 七项 + net + download + unload +
     //      fileChain + jailEscape；pluginIndex/selftest/exports 为 INFO 不计入），如需回退字样可改。
     const verdict: string = fails === 0
@@ -1316,6 +1334,7 @@ struct Index {
     report.jmRace = this.diagJmRace;
     report.builtinSources = this.diagBuiltIn;
     report.cacheAudit = this.diagCache;
+    report.jmDeobf = this.diagDeobf;
     report.storageRoot = this.diagStorageRoot;
     report.verdict = verdict;
     report.items = items;
