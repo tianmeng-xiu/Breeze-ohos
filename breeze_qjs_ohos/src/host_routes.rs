@@ -33,8 +33,9 @@
 //      键数量 = 插件数×几十，锁竞争可忽略）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
@@ -62,6 +63,9 @@ struct HostCacheEntry {
 //      判过期**（盘上存的是「还剩多少毫秒」而不是绝对时间戳，读回时换算成 expires_at）。
 //      ⇒ 任何插件都不会拿到比今天更"新鲜"的值，自带过期的那几族（ehentai/bika/copy/JM resp）
 //        的自愈判删逻辑一行都不受影响。
+//      ⚠ 有意设计（单测 persist_round_trip_keeps_value_types_and_ttl_relative 钉住）：因为存的是
+//        「剩余量」而非绝对到期，重启后一个值可越过它原本的绝对到期继续存活，复活时长 = 落盘
+//        时刻的剩余量（最多再活 30 分钟）。这是相对 TTL 的固有语义，不是缺陷。
 //   2. **`cache.set(key, null)` 仍是「存入 null」不是删除**（今日行为：存 null ⇒ get 返 null；
 //      若改成 remove 会让 get 落到调用方的 fallback，语义漂移）。删除只有 `cache.delete` 一条路。
 //   3. 落盘**尽力而为**：无 storage_root（首帧前）/ 序列化失败 / 写失败一律只 `note` 一行，
@@ -227,11 +231,197 @@ fn write_persisted_at(path: &str, obj: &serde_json::Map<String, Value>) -> Resul
     std::fs::write(path, text).map_err(|e| format!("write failed: {e}"))
 }
 
-/// 把当前**未过期**条目写穿到盘。失败只 note（尽力而为）。调用方必须已持 cache 锁。
-///
-/// 刻意**不做节流/去抖**：登录链的收尾就是最后几次 `cache.set`，节流会把"用户刚登完就杀掉
-/// 进程"这最该保住的一次写丢掉 = 直接废掉本特性的目的。写失败只影响下次冷启的预热，
-/// 不影响本次取数（内存路径已经生效）。
+/// 把一份快照写到 path（含条数超限整份丢弃 + 删旧盘）。返回真正写出去的条数。
+/// 生产路径（writer 线程）与单测同步路径（persist_locked_at）共用这一份落盘逻辑。
+fn write_snapshot_at(path: &str, obj: &serde_json::Map<String, Value>) -> usize {
+    if obj.len() > PERSIST_MAX_KEYS {
+        // 超限：整份丢弃（下次成功写重建）。宁可不持久化，也不无界增长。
+        crate::engine::note(&format!(
+            "cache persist skipped: {} keys > {PERSIST_MAX_KEYS}",
+            obj.len()
+        ));
+        let _ = std::fs::remove_file(path);
+        return 0;
+    }
+    match write_persisted_at(path, obj) {
+        Ok(_) => obj.len(),
+        Err(e) => {
+            crate::engine::note(&format!("cache persist {e}"));
+            0
+        }
+    }
+}
+
+// -------------------------------------------------- F2 落盘 writer 线程（消除写放大）
+//
+// 为什么必须有专职线程：cache_set 等 sync handler 跑在**唯一的 qjs worker** 上
+// （vendored bridge 的 sync 路径），旧实现持 cache 锁做整表序列化 + fs::write 整文件覆盖，
+// n 次 set = O(n²) 累计重写、全插件停摆。现在锁内只生成快照，落盘移交本线程。
+//
+// 合并语义（容量 1 + 最新者胜）：通道里至多存「最新待写快照」一份；生产者在锁内
+// try_send，撞 Full 就把旧份抽出来作废（它的内容是本份的子集——本份生成更晚、含全部未过期
+// 条目），再塞入本份 ⇒ 写期间的一串 set 合并成一次写，且**最终态一定落盘**（登录链收尾的
+// 最后几次 cache.set 不会被节流丢掉）。被作废的旧份不 bump DONE——它由「补位的新份」补偿，
+// 新份写出时 DONE 一并追平（见 flush_now）。
+//
+// 丢失窗口（如实注明）：进程在 set 后立刻被杀，可能丢最后一笔（快照还在队列/正在写）。
+// App 侧会在 onBackground 调 cacheFlush（⇒ flush_now）兜底，把最后一笔同步等完。
+
+/// 一份待落盘快照 + 入队序号。
+struct PersistJob {
+    path: String,
+    obj: serde_json::Map<String, Value>,
+    /// 入队序号（单调）。flush_now 靠 PERSIST_DONE 追平它判断「调用时刻的快照都已落盘」。
+    seq: u64,
+}
+
+/// 专职 writer 线程的全部共享状态。
+struct PersistWorker {
+    /// 任务通道，容量 1：只存「最新待写快照」。
+    tx: SyncSender<PersistJob>,
+    /// 共享收件箱：生产者 try_send 撞 Full 时在这里把旧份抽出来作废（最新者胜）。
+    /// ⚠ 这把锁只给 try_recv 的短暂互斥；writer 线程**绝不持它阻塞**——否则生产者的抽干
+    /// 会与下一次入队互锁（写者持锁等任务、任务只由生产者给 ⇒ 死锁）。阻塞等待改用 cv。
+    rx: Mutex<Receiver<PersistJob>>,
+    /// writer 睡下前的「查队列 ⇒ 睡下」临界区锁 + 任务到达/完成通知（替代阻塞 recv 的等待原语，
+    /// 原因见 rx 字段注释）。生产者入队成功后也持它 notify，杜绝「查空 → 睡下」之间的丢唤醒。
+    gate: Mutex<()>,
+    cv: Condvar,
+}
+
+static PERSIST_WORKER: OnceLock<Arc<PersistWorker>> = OnceLock::new();
+/// 已入队（含被合并作废）的快照总数；flush_now 等待 PERSIST_DONE 追平调用时刻的它。
+static PERSIST_SEQ: AtomicU64 = AtomicU64::new(0);
+/// writer 已完成（写出或作废）的快照总数。每个 job 的 seq 恰被追平一次 ⇒ DONE ≥ target
+/// ⇔ 序号 ≤ target 的快照全部落盘（或被更新的快照覆盖落盘）。
+static PERSIST_DONE: AtomicU64 = AtomicU64::new(0);
+
+fn persist_worker() -> &'static Arc<PersistWorker> {
+    PERSIST_WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PersistJob>(1);
+        let worker = Arc::new(PersistWorker {
+            tx,
+            rx: Mutex::new(rx),
+            gate: Mutex::new(()),
+            cv: Condvar::new(),
+        });
+        let w = Arc::clone(&worker);
+        if std::thread::Builder::new()
+            .name("breeze-cache-persist".to_string())
+            .spawn(move || persist_writer_main(&w))
+            .is_err()
+        {
+            // 线程建不起来（病态）：通道收件端仍被 OnceLock 持有 ⇒ 不会 Disconnected，但没人消费。
+            // note 一行；flush_now 的有界等待兜底防悬挂。落盘退化为「尽力而为」失败。
+            crate::engine::note("cache persist: writer thread spawn failed");
+        }
+        worker
+    })
+}
+
+fn persist_writer_main(w: &PersistWorker) {
+    loop {
+        // 阻塞等待任务：持 gate 查队列，空则睡在 cv 上（gate 在 wait 期间释放，生产者能拿 gate 发信号）。
+        let job = {
+            let mut gate = match w.gate.lock() {
+                Ok(g) => g,
+                Err(_) => return, // gate 被毒化 = writer 线程内曾 panic；本线程使命已尽，退出。
+            };
+            loop {
+                let taken = w.rx.lock().map(|g| g.try_recv().ok()).unwrap_or(None);
+                if let Some(job) = taken {
+                    break job;
+                }
+                // wait 返回 LockResult（携带 poison 状态）；gate 被毒化 = writer 内曾 panic ⇒ 退出。
+                match w.cv.wait(gate) {
+                    Ok(g) => gate = g,
+                    Err(_) => return,
+                }
+            }
+        };
+        // 落盘（fs::write 在锁外）+ 追平 DONE + 通知 flush_now 等待者。
+        // 失败/超限的 note 由 write_snapshot_at 内部负责（与原同步路径同一口径）。
+        write_snapshot_at(&job.path, &job.obj);
+        PERSIST_DONE.fetch_max(job.seq, Ordering::SeqCst);
+        // scan-fix(主审补漏): notify 必须持 gate —— 不持锁时与 flush_now 的「查 DONE ⇒ 睡下」
+        // 存在丢唤醒窗口(waiter 尚未入等待队列时 notify 落空),flush_now 会一路睡到 30s
+        // 兜底 deadline,而它跑在 ArkTS 主线程的 onBackground 路径上 = ANR。与 enqueue_persist
+        // 侧同协议:持 gate notify,waiter 的「查谓词⇒睡下」也在 gate 临界区内,二者必有一方看见另一方。
+        if let Ok(_gate) = w.gate.lock() {
+            w.cv.notify_all();
+        }
+    }
+}
+
+/// 把一份快照交给 writer 线程（调用方已持 cache 锁 ⇒ 生产者天然串行，无并发竞争）。
+fn enqueue_persist(path: String, obj: serde_json::Map<String, Value>) {
+    let w = persist_worker();
+    let seq = PERSIST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let job = PersistJob { path, obj, seq };
+    let mut queued = false;
+    match w.tx.try_send(job) {
+        Ok(()) => queued = true,
+        Err(std::sync::mpsc::TrySendError::Full(job)) => {
+            // 最新者胜：抽干旧份（作废，不 bump DONE——由补位的新份补偿），再塞本份。
+            let _ = w.rx.lock().ok().and_then(|g| g.try_recv().ok());
+            if w.tx.try_send(job).is_ok() {
+                queued = true;
+            } else {
+                // 重试仍满（持锁串行下理论不可能；防御）：本份丢弃，但追平 DONE 防 flush 悬挂。
+                PERSIST_DONE.fetch_max(seq, Ordering::SeqCst);
+            }
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+            // writer 已死（rx 被丢）：本份丢失，追平 DONE 防 flush 悬挂。
+            PERSIST_DONE.fetch_max(seq, Ordering::SeqCst);
+        }
+    }
+    if queued {
+        // 持 gate notify：与 writer 的「查空 ⇒ 睡下」临界区互斥，杜绝丢唤醒。
+        // ⚠ 必须把 guard 绑定到命名变量并在其作用域内 notify —— `let _ = gate` 会立刻 drop
+        // （触发 let_underscore_lock lint 且 notify 脱锁）。_gate 前缀免未使用告警。
+        if let Ok(_gate) = w.gate.lock() {
+            w.cv.notify_all();
+        }
+    }
+}
+
+/// 同步等待「调用时刻已入队的全部快照」落盘完成（供 onBackground / 退出路径兜底）。
+/// 返回时：序号 ≤ 调用时刻 PERSIST_SEQ 的快照全部写出（或被更新的快照覆盖写出）。
+pub fn flush_now() {
+    // 从未排过队 ⇒ 无东西可等（也避免为此白建 writer 线程）。SEQ 只在 enqueue_persist 里增，
+    // 增之前 worker 必已建好 ⇒ SEQ==0 时提前返回不会漏掉任何在途入队。
+    if PERSIST_SEQ.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    let w = persist_worker();
+    let target = PERSIST_SEQ.load(Ordering::SeqCst);
+    if PERSIST_DONE.load(Ordering::SeqCst) >= target {
+        return; // 已追平。
+    }
+    // 同步等待 DONE 追平 target。writer 每完成一份都 fetch_max(DONE)+notify_all ⇒ 必被唤醒。
+    // 上限 30s 仅作「writer 线程意外死亡」的兜底（正常路径 ms 级返回），防 ArkTS 主线程悬挂。
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut gate = match w.gate.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    while PERSIST_DONE.load(Ordering::SeqCst) < target {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            crate::engine::note("cache flush: wait timed out (writer stuck?)");
+            return;
+        }
+        let (g, _) = match w.cv.wait_timeout(gate, remaining) {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+        gate = g;
+    }
+}
+
+/// 把当前**未过期**条目写穿到盘：锁内只生成快照，落盘移交 writer 线程（见上 F2 区块）。
+/// 调用方必须已持 cache 锁。
 ///
 /// **`loaded` 闸门（必须已读过盘才允许写）**：这条同时挡掉两类危害 ——
 ///   ① 顺序危害：万一有 cache 写发生在装载之前，那一次写会把旧盘整份覆盖掉（装载没读到、
@@ -245,29 +435,16 @@ fn persist_locked(cache: &HostCache) {
     let Some(path) = persist_path() else {
         return; // 无根 = 首帧前，静默跳过（不算异常，避免刷屏）
     };
-    persist_locked_at(cache, &path);
+    // 锁内只做快照（O(条目) 的逐条序列化 + 大小过滤），整表再序列化 + fs::write 全部移出锁外。
+    let obj = persist_snapshot(cache);
+    enqueue_persist(path, obj);
 }
 
-/// 路径参数化的一层（单测直接给临时路径，不碰进程级 storage_root）。
-/// 返回真正写出去的条数（超限丢弃时返回 0）。
+/// 路径参数化的一层（单测直接给临时路径，不碰进程级 storage_root / writer 线程）。
+/// 返回真正写出去的条数（超限丢弃时返回 0）。生产路径已改走 writer 线程，这里只服务单测。
 fn persist_locked_at(cache: &HostCache, path: &str) -> usize {
     let obj = persist_snapshot(cache);
-    if obj.len() > PERSIST_MAX_KEYS {
-        // 超限：整份丢弃（下次成功写重建）。宁可不持久化，也不无界增长。
-        crate::engine::note(&format!(
-            "cache persist skipped: {} keys > {PERSIST_MAX_KEYS}",
-            obj.len()
-        ));
-        let _ = std::fs::remove_file(path);
-        return 0;
-    }
-    match write_persisted_at(path, &obj) {
-        Ok(_) => obj.len(),
-        Err(e) => {
-            crate::engine::note(&format!("cache persist {e}"));
-            0
-        }
-    }
+    write_snapshot_at(path, &obj)
 }
 
 fn cache_cell() -> &'static Mutex<HostCache> {
@@ -461,6 +638,14 @@ pub const NATIVE_ROUTE_NAMES: [&str; 10] = [
     "runtime.gc",
     "runtime.is_task_group_cancelled",
 ];
+
+/// 路由名是否被原生路由占用。host_bridge::register 的入口防护用：防止 ArkTS 侧注册同名路由
+/// 静默顶掉原生路由（原生路由是 cache/runtime 族的根，被顶掉 = 缓存/运行时全失效）。
+/// ⚠ 比对的是**已 trim** 的名字：vendored 的 normalize_bridge_route_name 会 trim，
+/// " cache.get " 注册后就是 "cache.get"，同样构成冲突。
+pub fn is_native_route(name: &str) -> bool {
+    NATIVE_ROUTE_NAMES.contains(&name)
+}
 
 /// 由 `engine::init()` 首次建运行时时调用（幂等：Once）。
 /// 注意顺序：必须在 AsyncHostRuntime 建好之前或之后都安全 —— 这三族路由只碰本模块的

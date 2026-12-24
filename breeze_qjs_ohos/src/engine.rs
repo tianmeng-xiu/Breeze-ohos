@@ -5,8 +5,10 @@
 // 线程通信），而我们的调用点来自 napi_async_work 的 libuv 线程。上游 Flutter 是在自己的
 // FRB tokio 运行时上驱动这些 Future 的，这里等价地建一个 2 线程 multi_thread 运行时：
 //   libuv 线程 -> drive(fut) 投给 DRIVER -> oneshot 回包 -> libuv 线程 blocking_recv。
-// 死锁红线：blocking_recv 只发生在 libuv 线程；ArkTS 主线程与
-// qjs worker 线程都不会被我们阻塞。
+// 死锁红线：blocking_recv 只发生在 libuv 线程（bundle_* 等异步导出的 napi_async_work）。
+// ⚠ 唯一例外是 init —— 它是同步导出、跑在 ArkTS 主线程上：首次 init 必须做一次 eval 往返注入
+// 插件根（onCreate 时 qjs worker 必闲，这一次往返有界且必要）；F1 起同 root 的幂等 re-init 靠
+// APPLIED_ROOT 记忆跳过往返（零阻塞），杜绝「worker 忙时主线程被冻 CALL_TIMEOUT(30s)」的 ANR。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -119,6 +121,8 @@ fn mirror_list() -> Vec<String> {
 static TLS_INSTALLED: OnceLock<()> = OnceLock::new();
 
 fn install_tls_provider() {
+    // 旗标先置（再尝试安装）：install_default 全局只能成功一次，先占坑 ⇒ 并发/重复 init 只会
+    // 有一方真正去装，其余直接 return，不会重复安装或重复打日志。
     if TLS_INSTALLED.set(()).is_err() {
         return;
     }
@@ -126,7 +130,9 @@ fn install_tls_provider() {
     // playground 内也没有任何 install_default 调用 ⇒ 必须自己装，否则 fetch 全挂。
     match rustls::crypto::ring::default_provider().install_default() {
         Ok(_) => note("tls: rustls ring provider installed"),
-        Err(e) => note(&format!("tls: install_default failed: {e:?}")),
+        // 唯一现实失败模式 = AlreadyInstalled（别处已装过 provider）——这不是故障，文案不再说
+        // 「failed」，免得真机日志把正常状态误读成错误。
+        Err(e) => note(&format!("tls: install_default: provider already installed ({e:?})")),
     }
 }
 
@@ -136,6 +142,15 @@ fn install_tls_provider() {
 /// （`fs_read_file:210` = `fs::read(&path)`）。所以路径边界只能由我们自己在 JS 侧建：
 /// init 时把这个根注入成 `globalThis.__BREEZE_PLUGIN_ROOT`，bundle 只在它下面拼路径。
 static STORAGE_ROOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+/// 上次**成功应用**（写进 STORAGE_ROOT 镜像 + eval 注入 JS 全局且回读一致）的规范化根。
+/// 用途：幂等 re-init 时根没变就跳过 eval 往返（见 apply_storage_root 的 F1 注释）。
+/// ⚠ 存的是规范化值（trim + 去尾斜杠），与入参原文比对会误判 —— 必须比规范化值。
+static APPLIED_ROOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn applied_root_cell() -> &'static Mutex<Option<String>> {
+    APPLIED_ROOT.get_or_init(|| Mutex::new(None))
+}
 
 /// `pub(crate)`：host_routes 的 cache 落盘要用同一枚根（只有这一处跨模块消费者）。
 pub(crate) fn storage_root() -> Option<String> {
@@ -164,6 +179,17 @@ fn apply_storage_root(root: Option<&str>) -> String {
     }
     let trimmed = raw.trim_end_matches('/');
     let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    // F1（ANR 根因）：与上次成功应用的根完全相同 ⇒ 跳过 eval 往返。本函数的 eval_script 是
+    // 一次 drive+blocking_recv 同步往返；init 是同步导出、跑在 ArkTS 主线程上，qjs worker 忙时
+    // 最坏把主线程冻 CALL_TIMEOUT(30s)。首次注入（APPLIED_ROOT 为 None）必执行；同 root 的幂等
+    // re-init 零往返。只记忆**注入成功**的根（MISMATCH/eval 失败不记忆 ⇒ 下次 re-init 重试）。
+    if applied_root_cell()
+        .lock()
+        .map(|g| g.as_deref() == Some(trimmed))
+        .unwrap_or(false)
+    {
+        return format!("storageRoot unchanged: {trimmed}");
+    }
     if let Ok(mut g) = STORAGE_ROOT.get_or_init(|| Mutex::new(None)).lock() {
         *g = Some(trimmed.to_string());
     }
@@ -172,7 +198,13 @@ fn apply_storage_root(root: Option<&str>) -> String {
     // Node 同构复现见 §13.6）。赋值表达式本身就是表达式，回读值直接拿来验证。
     let stmt = format!("globalThis.__BREEZE_PLUGIN_ROOT = {}", serde_json::json!(trimmed));
     match eval_script(stmt) {
-        Ok(Outcome::Str(s)) if s == trimmed => format!("storageRoot set: {trimmed}"),
+        Ok(Outcome::Str(s)) if s == trimmed => {
+            // 注入成功 ⇒ 记忆，供下一次幂等 re-init 跳过（F1）。
+            if let Ok(mut g) = applied_root_cell().lock() {
+                *g = Some(trimmed.to_string());
+            }
+            format!("storageRoot set: {trimmed}")
+        }
         Ok(_) => "storageRoot MISMATCH (readback not the root string)".to_string(),
         Err(e) => format!("storageRoot eval failed: {e}"),
     }
@@ -302,7 +334,10 @@ pub enum Outcome {
 
 fn envelope(raw: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(raw)
-        .map_err(|e| format!("bad envelope from js: {e}: {}", &raw[..raw.len().min(200)]))?;
+        // F3：截断必须落在字符边界上 —— `&raw[..200]` 在第 200 字节恰好多字节 UTF-8 字符
+        // 中间时会 panic，而本函数跑在 napi 的 extern "C" 调用链上 ⇒ panic 跨边界 = 进程死亡。
+        // trunc 用 char_indices 找边界（同文件 bundle_load 等处的截断口径）。
+        .map_err(|e| format!("bad envelope from js: {e}: {}", trunc(raw, 200)))?;
     if v.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(v.get("data").cloned().unwrap_or(Value::Null))
     } else {
@@ -536,10 +571,21 @@ pub fn jail_path(abs: &str) -> Result<String, String> {
 /// `bundleLoadFromPath(name, absPath)` —— Rust 直接读文件再装载，省掉源文本二次过 NAPI 桥。
 pub fn bundle_load_from_path(name: String, abs_path: String) -> Result<Outcome, String> {
     let path = jail_path(&abs_path)?;
+    // F8：先查元数据再整读 —— 恶意插件可经 host-fs 写一个几 GB 的文件再触发本导出，
+    // 旧实现先 std::fs::read 把整份读进内存才查上限 ⇒ 直接 OOM。metadata 预检挡住这条路。
+    let meta = std::fs::metadata(&path).map_err(|e| format!("read {path} failed: {e}"))?;
+    if meta.len() > MAX_PLUGIN_FILE_BYTES as u64 {
+        return Err(format!(
+            "{path} too large: {}B > {}B",
+            meta.len(),
+            MAX_PLUGIN_FILE_BYTES
+        ));
+    }
     let bytes = std::fs::read(&path).map_err(|e| format!("read {path} failed: {e}"))?;
     if bytes.is_empty() {
         return Err(format!("{path} is empty"));
     }
+    // 预检与整读之间文件可能被改大（TOCTOU）：读后再兜一次底（便宜，且防住这条竞态）。
     if bytes.len() > MAX_PLUGIN_FILE_BYTES {
         return Err(format!("{path} too large: {}B > {}B", bytes.len(), MAX_PLUGIN_FILE_BYTES));
     }

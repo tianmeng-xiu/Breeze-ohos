@@ -43,7 +43,10 @@ export interface BreezeQjsModule {
    *  返回 "ok"；失败抛异常。 */
   init(fs?: boolean, storageRoot?: string): string;
 
-  /** JSON：{build,quickjs,module,hostCalls:string[],bundles:string[],storageRoot:string|null,storageReady:boolean} */
+  /** 诊断 JSON：{build,module,fs,storageRoot,storageReady,engineReady,uptimeSec,
+   *  tasks:{pending,running,done,dropped},bundles:string[],
+   *  hostCalls:{routes:{name,calls}[],pendingCallbacks,oldestPendingMs,timeoutMs},
+   *  nativeRouteCalls:number,log:string[]} */
   diagnostics(): string;
 
   /** 建 TSFN 并 register_bridge_route_async_handler(name, ...)。重复注册同名 = 替换。 */
@@ -63,6 +66,10 @@ export interface BreezeQjsModule {
 
   /** AsyncHostRuntime::stats() 的 JSON。 */
   stats(): string;
+
+  /** F7：同步把 host_routes 的 cache 落盘队列排空（等最后一份快照 fs::write 完成）。
+   *  onBackground 调用兜底：异步落盘在「set 后立刻被杀」的窗口里可能丢最后一笔。恒返回 "ok"。 */
+  cacheFlush(): string;
 
   // ---------------------------------------------------------- 异步函数（Promise；Rust 走 napi_async_work，永不占主线程）
 

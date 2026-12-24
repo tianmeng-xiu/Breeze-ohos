@@ -8,11 +8,14 @@
 // 2. 异步函数一律 napi_create_promise + napi_create_async_work：真正的阻塞发生在 libuv
 //    线程池（engine::drive 的 blocking_recv），ArkTS 主线程只负责 create/queue/resolve。
 // 3. 反向通道（qjs worker → ArkTS 主线程）只走 host_bridge 的 threadsafe function。
-//    主线程绝不对 qjs worker 发同步往返调用 ⇒ 所以 diagnostics() 只读 Rust 侧镜像。
+//    主线程不对 qjs worker 发同步往返 ⇒ diagnostics() 只读 Rust 侧镜像；唯一例外是 init 的
+//    首次注入（一次有界 eval 往返，onCreate 时 worker 必闲），同 root 重 init 零往返（F1）。
 
 #![allow(clippy::too_many_arguments)]
 
+use std::any::Any;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use crate::napi::{NapiAsyncWork, NapiCallbackInfo, NapiDeferred, NapiEnv, NapiStatus, NapiValue, NAPI_OK};
@@ -27,6 +30,40 @@ mod napi;
 // 宿主 cargo test 链接桩（napi_* 在 windows 宿主无实现；文件内 #![cfg(test)]，真机构建零影响）。
 #[cfg(test)]
 mod host_stubs;
+
+// ---------------------------------------------------------------- panic 防护边界（F9）
+//
+// 为什么需要：本 crate 的 napi 入口全是 extern "C" 回调（execute_call/complete_call/
+// call_js_bridge/js_* 同步导出/register_module）。Rust panic 默认会展开（unwind），而
+// **panic 穿过 extern "C" 边界 = 未定义行为**，OHOS 上直接 abort ⇒ 整个应用进程死亡。
+// 全 crate 原本零 catch_unwind ⇒ 任何一个入口里一次 panic 就是进程级故障。这里给每个入口
+// 包一层：panic 转错误路径（异步 work ⇒ reject promise 带 "panic: " 前缀；同步 ⇒ napi_throw）。
+// PanicInfo 绝不跨边界 —— 只从捕获的载荷里取字符串。
+
+/// 从 catch_unwind 捕获的 panic 载荷取错误文本（只取字符串；PanicInfo 不跨边界）。
+pub(crate) fn panic_payload_msg(p: &(dyn Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&'static str>() {
+        (*s).to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+/// 同步导出的 panic 防护：panic ⇒ napi_throw("panic: …") + 返回 undefined（napi 失败惯例）。
+/// ⚠ `$body` 里的 `return`/`?` 语义不变：闭包的提前 return 值就是闭包返回值，经 catch_unwind
+/// 的 Ok 分支原样传出 —— 与「直接从 js_* 返回」逐字等价（已核对全部 js_* 的提前返回都是
+/// `return napi::throw(...)`，返回值即函数返回值）。AssertUnwindSafe：env/info 是本次回调内
+/// 有效的裸指针，unwind 期间不会再被其它线程动（napi 保证同一回调内单线程）。
+macro_rules! guard_sync {
+    ($env:expr, $label:expr, $body:expr) => {
+        match catch_unwind(AssertUnwindSafe(|| $body)) {
+            Ok(v) => v,
+            Err(p) => napi::throw($env, &format!("panic: {} => {}", $label, panic_payload_msg(&*p))),
+        }
+    };
+}
 
 // ---------------------------------------------------------------- 异步调用载体
 
@@ -50,7 +87,12 @@ unsafe extern "C" fn execute_call(_env: NapiEnv, data: *mut c_void) {
     }
     let call = unsafe { &mut *(data as *mut AsyncCall) };
     if let Some(exec) = call.exec.take() {
-        call.result = Some(exec());
+        // F9：exec 在 libuv 线程跑；任何 panic 若穿过 extern "C" 边界 = 进程死亡。
+        // 转成 result=Err("panic: …")，由 complete_call reject 给调用方（Promise 必 settle）。
+        let outcome = catch_unwind(AssertUnwindSafe(|| exec())).unwrap_or_else(|p| {
+            Err(format!("panic: {}", panic_payload_msg(&*p)))
+        });
+        call.result = Some(outcome);
     }
 }
 
@@ -66,24 +108,37 @@ unsafe extern "C" fn complete_call(env: NapiEnv, status: NapiStatus, data: *mut 
         call.work = ptr::null_mut();
     }
     if call.deferred.is_null() {
+        // call 在这里 drop（AsyncCall 回收）；deferred 为 null 无需 settle。
         return;
     }
-    // async work 自身被取消（napi_cancel_async_work ⇒ status != napi_ok）时 result 为 None。
-    let outcome = match call.result.take() {
-        Some(v) => v,
-        None => Err(format!("async work cancelled: {:?}", call.label)),
-    };
-    if status != NAPI_OK {
-        let msg = format!("async work failed (status {status}): {:?}", call.label);
-        reject(env, call.deferred, &msg);
-        return;
-    }
-    match outcome {
-        Ok(value) => {
-            let js = outcome_to_value(env, value);
-            unsafe { napi::napi_resolve_deferred(env, call.deferred, js) };
+    // 先把闭包要用的值取出来（deferred/label/result），再回收 AsyncCall —— 闭包不再借 call。
+    let deferred = call.deferred;
+    let label = call.label.to_string_lossy().into_owned();
+    let result = call.result.take();
+    drop(call);
+    // F9：resolve/reject 路径任何 panic 若穿过 = 进程死亡 + Promise 悬挂。兜底：panic ⇒ reject。
+    // settle（resolve/reject）是终态操作、其后无 panic 点 ⇒ 不会双重 settle。
+    let settled = catch_unwind(AssertUnwindSafe(|| {
+        // async work 自身被取消（napi_cancel_async_work ⇒ status != napi_ok）时 result 为 None。
+        let outcome = match result {
+            Some(v) => v,
+            None => Err(format!("async work cancelled: {label}")),
+        };
+        if status != NAPI_OK {
+            let msg = format!("async work failed (status {status}): {label}");
+            reject(env, deferred, &msg);
+            return;
         }
-        Err(msg) => reject(env, call.deferred, &msg),
+        match outcome {
+            Ok(value) => {
+                let js = outcome_to_value(env, value);
+                unsafe { napi::napi_resolve_deferred(env, deferred, js) };
+            }
+            Err(msg) => reject(env, deferred, &msg),
+        }
+    }));
+    if let Err(p) = settled {
+        reject(env, deferred, &format!("panic: {}", panic_payload_msg(&*p)));
     }
 }
 
@@ -143,7 +198,20 @@ unsafe fn spawn(env: NapiEnv, label: &str, exec: BoxedCall) -> NapiValue {
         return promise;
     }
     unsafe { (*call_ptr).work = work };
-    unsafe { napi::napi_queue_async_work(env, work) };
+    // F6：排队失败时 work 永不会被执行 ⇒ complete 不跑 ⇒ data(AsyncCall) 没人回收、Promise 永不
+    // settle（调用方悬挂）。走与 create 失败同构的回收+reject：先 delete work（它持有 data 指针，
+    // 先删避免悬挂），再回收 data，再 reject。
+    let status = unsafe { napi::napi_queue_async_work(env, work) };
+    if status != NAPI_OK {
+        unsafe { napi::napi_delete_async_work(env, work) };
+        drop(unsafe { Box::from_raw(call_ptr) });
+        reject(
+            env,
+            deferred,
+            &format!("napi_queue_async_work({label}) failed: status {status}"),
+        );
+        return promise;
+    }
     promise
 }
 
@@ -205,188 +273,232 @@ unsafe fn set_str(env: NapiEnv, obj: NapiValue, key: &str, value: &str) {
 
 /// `init(fs?: boolean): string` —— 幂等，失败抛异常。
 unsafe extern "C" fn js_init(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let fs = unsafe { napi::arg_bool_opt(env, info, 0) }.unwrap_or(true);
-    // 第二参：插件目录根（ArkTS 传 getContext(this).filesDir）。缺省只影响下载/卸载自测。
-    let root = unsafe { napi::arg_string(env, info, 1) }.filter(|s| !s.trim().is_empty());
-    match engine::init(fs, root) {
-        Ok(v) => napi::js_string(env, &v),
-        Err(msg) => napi::throw(env, &msg),
-    }
+    guard_sync!(env, "init", {
+        let fs = unsafe { napi::arg_bool_opt(env, info, 0) }.unwrap_or(true);
+        // 第二参：插件目录根（ArkTS 传 getContext(this).filesDir）。缺省只影响下载/卸载自测。
+        let root = unsafe { napi::arg_string(env, info, 1) }.filter(|s| !s.trim().is_empty());
+        match engine::init(fs, root) {
+            Ok(v) => napi::js_string(env, &v),
+            Err(msg) => napi::throw(env, &msg),
+        }
+    })
 }
 
 unsafe extern "C" fn js_diagnostics(env: NapiEnv, _info: NapiCallbackInfo) -> NapiValue {
-    napi::js_string(env, &engine::diagnostics())
+    guard_sync!(env, "diagnostics", napi::js_string(env, &engine::diagnostics()))
 }
 
 unsafe extern "C" fn js_stats(env: NapiEnv, _info: NapiCallbackInfo) -> NapiValue {
-    napi::js_string(env, &engine::stats())
+    guard_sync!(env, "stats", napi::js_string(env, &engine::stats()))
 }
 
 unsafe extern "C" fn js_register_host_callback(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "registerHostCallback(name, fn): name must be a string");
-    };
-    let Some(cb) = (unsafe { napi::arg_value(env, info, 1) }) else {
-        return napi::throw(env, &format!("registerHostCallback({name}): callback missing"));
-    };
-    let mut kind: i32 = -1;
-    let ok_kind = unsafe { napi::napi_typeof(env, cb, &mut kind) } == NAPI_OK
-        && kind == napi::NAPI_TYPE_FUNCTION;
-    if !ok_kind {
-        return napi::throw(env, &format!("registerHostCallback({name}): second arg must be a function"));
-    }
-    match unsafe { host_bridge::register(env, &name, cb) } {
-        Ok(v) => napi::js_bool(env, v),
-        Err(msg) => napi::throw(env, &msg),
-    }
+    guard_sync!(env, "registerHostCallback", {
+        let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "registerHostCallback(name, fn): name must be a string");
+        };
+        let Some(cb) = (unsafe { napi::arg_value(env, info, 1) }) else {
+            return napi::throw(env, &format!("registerHostCallback({name}): callback missing"));
+        };
+        let mut kind: i32 = -1;
+        let ok_kind = unsafe { napi::napi_typeof(env, cb, &mut kind) } == NAPI_OK
+            && kind == napi::NAPI_TYPE_FUNCTION;
+        if !ok_kind {
+            return napi::throw(env, &format!("registerHostCallback({name}): second arg must be a function"));
+        }
+        match unsafe { host_bridge::register(env, &name, cb) } {
+            Ok(v) => napi::js_bool(env, v),
+            Err(msg) => napi::throw(env, &msg),
+        }
+    })
 }
 
 unsafe extern "C" fn js_unregister_host_callback(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "unregisterHostCallback(name): name must be a string");
-    };
-    match host_bridge::unregister(&name) {
-        Ok(v) => napi::js_bool(env, v),
-        Err(msg) => napi::throw(env, &msg),
-    }
+    guard_sync!(env, "unregisterHostCallback", {
+        let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "unregisterHostCallback(name): name must be a string");
+        };
+        match host_bridge::unregister(&name) {
+            Ok(v) => napi::js_bool(env, v),
+            Err(msg) => napi::throw(env, &msg),
+        }
+    })
 }
 
 unsafe extern "C" fn js_resolve_bridge_callback(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(id) = (unsafe { napi::arg_i64(env, info, 0) }) else {
-        return napi::throw(env, "resolveBridgeCallback(id, resultJson): id must be a number");
-    };
-    let result_json = unsafe { napi::arg_string(env, info, 1) }.unwrap_or_default();
-    napi::js_bool(env, host_bridge::resolve(id as u64, &result_json))
+    guard_sync!(env, "resolveBridgeCallback", {
+        let Some(id) = (unsafe { napi::arg_i64(env, info, 0) }) else {
+            return napi::throw(env, "resolveBridgeCallback(id, resultJson): id must be a number");
+        };
+        let result_json = unsafe { napi::arg_string(env, info, 1) }.unwrap_or_default();
+        napi::js_bool(env, host_bridge::resolve(id as u64, &result_json))
+    })
 }
 
 unsafe extern "C" fn js_reject_bridge_callback(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(id) = (unsafe { napi::arg_i64(env, info, 0) }) else {
-        return napi::throw(env, "rejectBridgeCallback(id, message): id must be a number");
-    };
-    let message = unsafe { napi::arg_string(env, info, 1) }.unwrap_or_else(|| "rejected".to_string());
-    napi::js_bool(env, host_bridge::reject(id as u64, &message))
+    guard_sync!(env, "rejectBridgeCallback", {
+        let Some(id) = (unsafe { napi::arg_i64(env, info, 0) }) else {
+            return napi::throw(env, "rejectBridgeCallback(id, message): id must be a number");
+        };
+        let message = unsafe { napi::arg_string(env, info, 1) }.unwrap_or_else(|| "rejected".to_string());
+        napi::js_bool(env, host_bridge::reject(id as u64, &message))
+    })
 }
 
 unsafe extern "C" fn js_cancel_task(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(id) = (unsafe { napi::arg_i64(env, info, 0) }) else {
-        return napi::throw(env, "cancelTask(id): id must be a number");
-    };
-    napi::js_bool(env, engine::cancel_task(id))
+    guard_sync!(env, "cancelTask", {
+        let Some(id) = (unsafe { napi::arg_i64(env, info, 0) }) else {
+            return napi::throw(env, "cancelTask(id): id must be a number");
+        };
+        napi::js_bool(env, engine::cancel_task(id))
+    })
+}
+
+/// `cacheFlush(): "ok"` —— F7 同步导出：把 host_routes 的 cache 落盘队列排空（同步等最后一份
+/// 快照 fs::write 完成）。App 侧 onBackground 调用兜底：异步落盘在「set 后立刻被杀」的窗口里
+/// 可能丢最后一笔（见 host_routes.rs F2 区块的丢失窗口说明）。无参数；恒返回 "ok"。
+unsafe extern "C" fn js_cache_flush(env: NapiEnv, _info: NapiCallbackInfo) -> NapiValue {
+    guard_sync!(env, "cacheFlush", {
+        host_routes::flush_now();
+        napi::js_string(env, "ok")
+    })
 }
 
 // ---------------------------------------------------------------- 异步导出
 
 unsafe extern "C" fn js_eval_script(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(code) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "evalScript(code): code must be a string");
-    };
-    unsafe {
-        spawn(env, "evalScript", Box::new(move || engine::eval_script(code)))
-    }
+    guard_sync!(env, "evalScript", {
+        let Some(code) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "evalScript(code): code must be a string");
+        };
+        unsafe {
+            spawn(env, "evalScript", Box::new(move || engine::eval_script(code)))
+        }
+    })
 }
 
 unsafe extern "C" fn js_bundle_load(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "bundleLoad(name, source): name must be a string");
-    };
-    let Some(source) = (unsafe { napi::arg_string(env, info, 1) }) else {
-        return napi::throw(env, &format!("bundleLoad({name}): source must be a string"));
-    };
-    let bytes = source.len();
-    unsafe {
-        spawn(env, "bundleLoad", Box::new(move || -> Result<engine::Outcome, String> {
-            let out = engine::bundle_load(name, source)?;
-            engine::note(&format!("bundleLoad done ({bytes}B source)"));
-            Ok(out)
-        }))
-    }
+    guard_sync!(env, "bundleLoad", {
+        let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "bundleLoad(name, source): name must be a string");
+        };
+        let Some(source) = (unsafe { napi::arg_string(env, info, 1) }) else {
+            return napi::throw(env, &format!("bundleLoad({name}): source must be a string"));
+        };
+        let bytes = source.len();
+        unsafe {
+            spawn(env, "bundleLoad", Box::new(move || -> Result<engine::Outcome, String> {
+                let out = engine::bundle_load(name, source)?;
+                engine::note(&format!("bundleLoad done ({bytes}B source)"));
+                Ok(out)
+            }))
+        }
+    })
 }
 
 unsafe extern "C" fn js_bundle_call(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some((name, fn_path, args_json)) = (unsafe { three_strings(env, info, "bundleCall") }) else {
-        return ptr::null_mut();
-    };
-    unsafe {
-        spawn(env, "bundleCall", Box::new(move || {
-            engine::bundle_call(name, fn_path, args_json)
-        }))
-    }
+    guard_sync!(env, "bundleCall", {
+        let Some((name, fn_path, args_json)) = (unsafe { three_strings(env, info, "bundleCall") }) else {
+            return ptr::null_mut();
+        };
+        unsafe {
+            spawn(env, "bundleCall", Box::new(move || {
+                engine::bundle_call(name, fn_path, args_json)
+            }))
+        }
+    })
 }
 
 unsafe extern "C" fn js_bundle_call_bytes(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some((name, fn_path, args_json)) = (unsafe { three_strings(env, info, "bundleCallBytes") }) else {
-        return ptr::null_mut();
-    };
-    unsafe {
-        spawn(env, "bundleCallBytes", Box::new(move || {
-            engine::bundle_call_bytes(name, fn_path, args_json)
-        }))
-    }
+    guard_sync!(env, "bundleCallBytes", {
+        let Some((name, fn_path, args_json)) = (unsafe { three_strings(env, info, "bundleCallBytes") }) else {
+            return ptr::null_mut();
+        };
+        unsafe {
+            spawn(env, "bundleCallBytes", Box::new(move || {
+                engine::bundle_call_bytes(name, fn_path, args_json)
+            }))
+        }
+    })
 }
 
 unsafe extern "C" fn js_bundle_call_once(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(source) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "bundleCallOnce(source, fnPath, argsJson): source must be a string");
-    };
-    let Some(fn_path) = (unsafe { napi::arg_string(env, info, 1) }) else {
-        return napi::throw(env, "bundleCallOnce(source, fnPath, argsJson): fnPath must be a string");
-    };
-    let args_json = unsafe { napi::arg_string(env, info, 2) }.unwrap_or_else(|| "[]".to_string());
-    unsafe {
-        spawn(env, "bundleCallOnce", Box::new(move || {
-            engine::bundle_call_once(source, fn_path, args_json)
-        }))
-    }
+    guard_sync!(env, "bundleCallOnce", {
+        let Some(source) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "bundleCallOnce(source, fnPath, argsJson): source must be a string");
+        };
+        let Some(fn_path) = (unsafe { napi::arg_string(env, info, 1) }) else {
+            return napi::throw(env, "bundleCallOnce(source, fnPath, argsJson): fnPath must be a string");
+        };
+        let args_json = unsafe { napi::arg_string(env, info, 2) }.unwrap_or_else(|| "[]".to_string());
+        unsafe {
+            spawn(env, "bundleCallOnce", Box::new(move || {
+                engine::bundle_call_once(source, fn_path, args_json)
+            }))
+        }
+    })
 }
 
 unsafe extern "C" fn js_bundle_unload(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "bundleUnload(name): name must be a string");
-    };
-    unsafe { spawn(env, "bundleUnload", Box::new(move || engine::bundle_unload(name))) }
+    guard_sync!(env, "bundleUnload", {
+        let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "bundleUnload(name): name must be a string");
+        };
+        unsafe { spawn(env, "bundleUnload", Box::new(move || engine::bundle_unload(name))) }
+    })
 }
 
 unsafe extern "C" fn js_bundle_list(env: NapiEnv, _info: NapiCallbackInfo) -> NapiValue {
-    unsafe { spawn(env, "bundleList", Box::new(|| engine::bundle_list())) }
+    guard_sync!(env, "bundleList", unsafe {
+        spawn(env, "bundleList", Box::new(|| engine::bundle_list()))
+    })
 }
 
 /// `bundleLoadFromPath(name, absPath): Promise<string>` —— S4 §14.1，Rust 直读文件省一次大字符串过桥。
 unsafe extern "C" fn js_bundle_load_from_path(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "bundleLoadFromPath(name, absPath): name must be a string");
-    };
-    let Some(abs_path) = (unsafe { napi::arg_string(env, info, 1) }) else {
-        return napi::throw(env, &format!("bundleLoadFromPath({name}): absPath must be a string"));
-    };
-    unsafe {
-        spawn(env, "bundleLoadFromPath", Box::new(move || {
-            engine::bundle_load_from_path(name, abs_path)
-        }))
-    }
+    guard_sync!(env, "bundleLoadFromPath", {
+        let Some(name) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "bundleLoadFromPath(name, absPath): name must be a string");
+        };
+        let Some(abs_path) = (unsafe { napi::arg_string(env, info, 1) }) else {
+            return napi::throw(env, &format!("bundleLoadFromPath({name}): absPath must be a string"));
+        };
+        unsafe {
+            spawn(env, "bundleLoadFromPath", Box::new(move || {
+                engine::bundle_load_from_path(name, abs_path)
+            }))
+        }
+    })
 }
 
 /// `pluginRemoveFile(absPath): Promise<string>` —— "removed" | "absent"（幂等）。
 unsafe extern "C" fn js_plugin_remove_file(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let Some(abs_path) = (unsafe { napi::arg_string(env, info, 0) }) else {
-        return napi::throw(env, "pluginRemoveFile(absPath): absPath must be a string");
-    };
-    unsafe {
-        spawn(env, "pluginRemoveFile", Box::new(move || engine::plugin_remove_file(abs_path)))
-    }
+    guard_sync!(env, "pluginRemoveFile", {
+        let Some(abs_path) = (unsafe { napi::arg_string(env, info, 0) }) else {
+            return napi::throw(env, "pluginRemoveFile(absPath): absPath must be a string");
+        };
+        unsafe {
+            spawn(env, "pluginRemoveFile", Box::new(move || engine::plugin_remove_file(abs_path)))
+        }
+    })
 }
 
 /// `pluginScanDir(relDir): Promise<string>` —— JSON 数组（name/bytes/mtimeMs）。
 unsafe extern "C" fn js_plugin_scan_dir(env: NapiEnv, info: NapiCallbackInfo) -> NapiValue {
-    let rel_dir = unsafe { napi::arg_string(env, info, 0) }.unwrap_or_else(|| "plugins".to_string());
-    unsafe {
-        spawn(env, "pluginScanDir", Box::new(move || engine::plugin_scan_dir(rel_dir)))
-    }
+    guard_sync!(env, "pluginScanDir", {
+        let rel_dir = unsafe { napi::arg_string(env, info, 0) }.unwrap_or_else(|| "plugins".to_string());
+        unsafe {
+            spawn(env, "pluginScanDir", Box::new(move || engine::plugin_scan_dir(rel_dir)))
+        }
+    })
 }
 
 /// `selftest(): Promise<string>` —— 只依赖引擎自身（零网络），供真机面板一次性取证。
 unsafe extern "C" fn js_selftest(env: NapiEnv, _info: NapiCallbackInfo) -> NapiValue {
-    let script = SELFTEST_JS.to_string();
-    unsafe { spawn(env, "selftest", Box::new(move || engine::eval_script(script))) }
+    guard_sync!(env, "selftest", {
+        let script = SELFTEST_JS.to_string();
+        unsafe { spawn(env, "selftest", Box::new(move || engine::eval_script(script))) }
+    })
 }
 
 unsafe fn three_strings(
@@ -474,55 +586,62 @@ static EXPORTS: &[ExportSpec] = &[
     ExportSpec { name: c"bundleLoadFromPath", cb: js_bundle_load_from_path },
     ExportSpec { name: c"pluginRemoveFile", cb: js_plugin_remove_file },
     ExportSpec { name: c"pluginScanDir", cb: js_plugin_scan_dir },
+    // F7：cacheFlush 同样追加在表尾（不动前面的编号基准）。
+    ExportSpec { name: c"cacheFlush", cb: js_cache_flush },
 ];
 
 /// 注册表面。**单项失败不再中断整张表**（S1 版是首个失败即 return ⇒ 一个失败连坐后面全部），
 /// 而是继续挂后面的项，最后统一抛错；每项都做一次 `napi_has_named_property` 回读自检，
 /// 结果写进 engine 镜像日志 ⇒ `diagnostics()` 的 `log` 字段里能看到
-/// `register_module: attached=k/N failures=[…]`（真机无 hilog 时的第二证据链；N=EXPORTS.len()，S4 起为 19）。
+/// `register_module: attached=k/N failures=[…]`（真机无 hilog 时的第二证据链；N=EXPORTS.len()，
+/// S4 起为 19，F7 加 cacheFlush 后为 20）。
 unsafe extern "C" fn register_module(env: NapiEnv, exports: NapiValue) -> NapiValue {
-    let mut attached: usize = 0;
-    let mut failures: Vec<String> = Vec::new();
-    for spec in EXPORTS {
-        let label = spec.name.to_string_lossy().into_owned();
-        let mut func: NapiValue = ptr::null_mut();
-        let status = unsafe {
-            napi::napi_create_function(
-                env,
-                spec.name.as_ptr(),
-                spec.name.count_bytes(),
-                Some(spec.cb),
-                ptr::null_mut(),
-                &mut func,
-            )
-        };
-        if status != NAPI_OK || func.is_null() {
-            failures.push(format!("{label}:create={status}"));
-            continue;
+    // F9：模块注册路径也必须安全 —— 注册循环里任何 panic 若穿过 extern "C" 边界 = 进程死亡。
+    // panic ⇒ napi_throw + 返回 undefined（模块表面视为注册失败，调用方能看到异常而不是静默残缺）。
+    guard_sync!(env, "register_module", {
+        let mut attached: usize = 0;
+        let mut failures: Vec<String> = Vec::new();
+        for spec in EXPORTS {
+            let label = spec.name.to_string_lossy().into_owned();
+            let mut func: NapiValue = ptr::null_mut();
+            let status = unsafe {
+                napi::napi_create_function(
+                    env,
+                    spec.name.as_ptr(),
+                    spec.name.count_bytes(),
+                    Some(spec.cb),
+                    ptr::null_mut(),
+                    &mut func,
+                )
+            };
+            if status != NAPI_OK || func.is_null() {
+                failures.push(format!("{label}:create={status}"));
+                continue;
+            }
+            let status = unsafe { napi::napi_set_named_property(env, exports, spec.name.as_ptr(), func) };
+            if status != NAPI_OK {
+                failures.push(format!("{label}:set={status}"));
+                continue;
+            }
+            let mut has = false;
+            let verified =
+                unsafe { napi::napi_has_named_property(env, exports, spec.name.as_ptr(), &mut has) } == NAPI_OK
+                    && has;
+            if verified {
+                attached += 1;
+            } else {
+                failures.push(format!("{label}:verify"));
+            }
         }
-        let status = unsafe { napi::napi_set_named_property(env, exports, spec.name.as_ptr(), func) };
-        if status != NAPI_OK {
-            failures.push(format!("{label}:set={status}"));
-            continue;
+        engine::note(&format!(
+            "register_module: attached={attached}/{} failures={failures:?}",
+            EXPORTS.len()
+        ));
+        if !failures.is_empty() {
+            napi::throw(env, &format!("breeze_qjs_ohos export failed: {}", failures.join(", ")));
         }
-        let mut has = false;
-        let verified =
-            unsafe { napi::napi_has_named_property(env, exports, spec.name.as_ptr(), &mut has) } == NAPI_OK
-                && has;
-        if verified {
-            attached += 1;
-        } else {
-            failures.push(format!("{label}:verify"));
-        }
-    }
-    engine::note(&format!(
-        "register_module: attached={attached}/{} failures={failures:?}",
-        EXPORTS.len()
-    ));
-    if !failures.is_empty() {
-        napi::throw(env, &format!("breeze_qjs_ohos export failed: {}", failures.join(", ")));
-    }
-    exports
+        exports
+    })
 }
 
 static MODULE: napi::NapiModule = napi::NapiModule {
@@ -545,7 +664,9 @@ static REGISTER_MODULE: extern "C" fn() = {
     init
 };
 
-/// 供 hilog/外部探针确认模块活着（不参与 S2 表面）。ABI 2 = S2/S3 十六导出；ABI 3 = S4 加 bundleLoadFromPath/pluginRemoveFile/pluginScanDir（共 19）。
+/// 供 hilog/外部探针确认模块活着（不参与 S2 表面）。ABI 2 = S2/S3 十六导出；ABI 3 = S4 加
+/// bundleLoadFromPath/pluginRemoveFile/pluginScanDir（共 19）+ F7 cacheFlush（共 20）。
+/// 版本号保持 3：cacheFlush 是追加导出，未改变既有表面（探针按 ==3 判 S4 在位不受影响）。
 #[no_mangle]
 pub extern "C" fn breeze_qjs_abi_version() -> i32 {
     3

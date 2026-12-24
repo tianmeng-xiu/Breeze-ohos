@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -157,30 +158,39 @@ pub unsafe extern "C" fn call_js_bridge(
         let _ = reject(reply_id, &format!("host callback for {route} is not a function"));
         return;
     }
-    let input_value = unsafe { napi::js_string(env, &payload.input_json) };
-    let mut id_value: NapiValue = ptr::null_mut();
-    unsafe {
-        napi::napi_create_int64(env, reply_id as i64, &mut id_value);
+    // F9：本回调跑在 ArkTS 主线程；任何 panic 若穿过 extern "C" 边界 = 进程死亡，且 pending 表
+    // 里的 reply 会悬挂到 15s 超时。兜底：panic ⇒ reject(reply_id)。payload 无论成败都在此回收。
+    let invoked = catch_unwind(AssertUnwindSafe(|| {
+        let input_value = unsafe { napi::js_string(env, &payload.input_json) };
+        let mut id_value: NapiValue = ptr::null_mut();
+        unsafe {
+            napi::napi_create_int64(env, reply_id as i64, &mut id_value);
+        }
+        let argv = [input_value, id_value];
+        let mut result: NapiValue = ptr::null_mut();
+        let status = unsafe {
+            napi::napi_call_function(
+                env,
+                napi::js_undefined(env),
+                js_callback,
+                2,
+                argv.as_ptr(),
+                &mut result,
+            )
+        };
+        // 回调同步抛异常 ⇒ 立刻 reject，避免插件侧干等 15s
+        if status != NAPI_OK {
+            let _ = reject(
+                reply_id,
+                &format!("host callback threw for route {route} (napi status {status})"),
+            );
+        }
+    }));
+    if let Err(p) = invoked {
+        let _ = reject(reply_id, &format!("panic: {}", crate::panic_payload_msg(&*p)));
     }
-    let argv = [input_value, id_value];
-    let mut result: NapiValue = ptr::null_mut();
-    let status = unsafe {
-        napi::napi_call_function(
-            env,
-            napi::js_undefined(env),
-            js_callback,
-            2,
-            argv.as_ptr(),
-            &mut result,
-        )
-    };
-    // 回调同步抛异常 ⇒ 立刻 reject，避免插件侧干等 15s
-    if status != NAPI_OK {
-        let _ = reject(
-            reply_id,
-            &format!("host callback threw for route {route} (napi status {status})"),
-        );
-    }
+    // payload 在此回收（闭包只借用 input_json，未转移所有权）。
+    drop(payload);
 }
 
 // ---------------------------------------------------------------- 注册 / 注销
@@ -188,8 +198,17 @@ pub unsafe extern "C" fn call_js_bridge(
 /// # Safety
 /// `env` 必须是 ArkTS 主线程的有效 napi_env（registerHostCallback 从 ArkTS 调用 ⇒ 满足）。
 pub unsafe fn register(env: NapiEnv, name: &str, js_callback: NapiValue) -> Result<bool, String> {
-    if name.is_empty() {
+    // F5 入口防护：① trim 后为空 —— " " 能过 is_empty 但 vendored normalize(trim) 会判空报错，
+    // 提前拒掉给出清晰错误；② 与原生路由名冲突 —— 原生路由是 cache/runtime 族的根，被静默顶掉
+    // = 缓存/运行时全失效，直接拒。比对 trim 后的名字：vendored normalize 会 trim，
+    // " cache.get " 注册后就是 "cache.get"，同样构成冲突。
+    if name.trim().is_empty() {
         return Err("route name must not be empty".to_string());
+    }
+    if crate::host_routes::is_native_route(name.trim()) {
+        return Err(format!(
+            "route name '{name}' is reserved by native routes (cache/runtime)"
+        ));
     }
     if js_callback.is_null() {
         return Err(format!("host callback for {name} is not a function"));
@@ -255,8 +274,13 @@ pub unsafe fn register(env: NapiEnv, name: &str, js_callback: NapiValue) -> Resu
                 route: name_for_msg.clone(),
                 input_json,
             });
-            let call_status = unsafe { handle.call(Box::into_raw(payload) as *mut c_void, NAPI_TSFN_NONBLOCKING) };
+            // F4：payload 所有权在「投递成功」时移交给 napi（call_js_bridge 里 Box::from_raw 回收）；
+            // 投递失败（queue_full 等）napi **不消费** data ⇒ 所有权仍在调用方，必须自己回收，
+            // 否则每个 queue_full 泄漏一个 Box（连带钉住 input_json/route 字符串）。
+            let payload_ptr = Box::into_raw(payload) as *mut c_void;
+            let call_status = unsafe { handle.call(payload_ptr, NAPI_TSFN_NONBLOCKING) };
             if call_status != NAPI_OK {
+                drop(unsafe { Box::from_raw(payload_ptr as *mut TsfnPayload) });
                 let _ = pending().lock().map(|mut m| m.remove(&reply_id));
                 return Err(anyhow!(
                     "napi_call_threadsafe_function({name_for_msg}) failed: status {call_status}"
@@ -287,8 +311,17 @@ pub unsafe fn register(env: NapiEnv, name: &str, js_callback: NapiValue) -> Resu
         }
     };
 
-    rquickjs_playground::register_bridge_route_async_handler(name, handler)
-        .map_err(|e| format!("register_bridge_route_async_handler({name}) failed: {e}"))?;
+    // F5：注册失败经 ? 提前 return 时，上面建好的 TSFN 永不 napi_release ⇒ 泄漏 + 钉住 JS 回调。
+    // 可触例：路由名 " " 过 is_empty 但被 vendored normalize(trim) 判空报错（入口防护已挡，这里兜底）。
+    // 此刻 routes 表还没插入、也不会有 handler 在途（注册没成功）⇒ 释放安全。
+    if let Err(e) = rquickjs_playground::register_bridge_route_async_handler(name, handler) {
+        unsafe {
+            napi::napi_release_threadsafe_function(tsfn, NAPI_TSFN_RELEASE);
+        }
+        return Err(format!(
+            "register_bridge_route_async_handler({name}) failed: {e}"
+        ));
+    }
 
     let old = routes()
         .lock()
@@ -301,7 +334,10 @@ pub unsafe fn register(env: NapiEnv, name: &str, js_callback: NapiValue) -> Resu
             },
         );
     if let Some(old) = old {
-        // 同名替换：释放旧 TSFN（在途 replyId 靠 timeout 自净）
+        // 同名替换：释放旧 TSFN（在途 replyId 靠 timeout 自净）。
+        // ⚠ 不变量：TSFN 释放时不得有 worker 在途 handler 调用它 —— 当前宿主有单注册守卫
+        // （BreezeHost.ets 的 registered 旗，替换前必先 unregister/无在途），未来新调用方
+        // 须自证「释放时无在途」再走到这里，否则 use-after-free。
         unsafe {
             napi::napi_release_threadsafe_function(old.tsfn.0, NAPI_TSFN_RELEASE);
         }
@@ -332,6 +368,8 @@ pub fn unregister(name: &str) -> Result<bool, String> {
         .remove(name);
     let had_entry = removed_entry.is_some();
     if let Some(entry) = removed_entry {
+        // ⚠ 不变量（同 register 的同名替换处）：释放 TSFN 时不得有 worker 在途 handler 调用；
+        // 当前宿主有单注册守卫（BreezeHost.ets registered 旗），未来调用方须自证无在途。
         unsafe {
             napi::napi_release_threadsafe_function(entry.tsfn.0, NAPI_TSFN_RELEASE);
         }
