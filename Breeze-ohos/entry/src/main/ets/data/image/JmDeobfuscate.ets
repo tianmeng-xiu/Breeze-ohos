@@ -264,10 +264,7 @@ export async function deobfuscatePixelMap(
       return '';
     }
 
-    let before: number = 0;
-    if (intent === 'detect') {
-      before = totalRowDiff(sv, w, h, rowBytes);
-    }
+    let before: number = totalRowDiff(sv, w, h, rowBytes);
 
     const dst: ArrayBuffer = new ArrayBuffer(totalBytes);
     const dv: Uint8Array = new Uint8Array(dst);
@@ -275,16 +272,28 @@ export async function deobfuscatePixelMap(
       Logger.w('反混淆跳过：块越界');
       return '';
     }
+    const after: number = totalRowDiff(dv, w, h, rowBytes);
 
     if (intent === 'detect') {
-      const after: number = totalRowDiff(dv, w, h, rowBytes);
       if (!keepRearranged(before, after)) {
+        Logger.i('反混淆裁决 detect not-scrambled：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
         return 'not-scrambled';
       }
       await pm.writeBufferToPixels(dst);
+      Logger.i('反混淆裁决 detect detected：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
       return 'detected';
     }
+    // scan-fix(真机反馈 2026-12-24「部分 jm 反混淆错误」):force 档原先无条件写回 —— 若该插件的图
+    // 用的不是「水平分块倒序」这套混淆(不同分块方案/未混淆/竖向分块),倒序重排只会把正常图
+    // 重排成花屏。加自证否决:重排后纵向不连续总量显著上升(>5%)说明本图根本不是该方案混淆的
+    // 产物(对称性:真混淆图重排必下降,见 keepRearranged 注释),此时写回=造花屏,弃。
+    // 真混淆图走 force 必是下降或持平(增益<0.5% 的均匀页重排与否肉眼无别),不受否决影响。
+    if (after > before * 1.05) {
+      Logger.i('反混淆裁决 force vetoed：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1) + '（重排变差,疑非倒序分块方案,不写回）');
+      return '';
+    }
     await pm.writeBufferToPixels(dst);
+    Logger.i('反混淆裁决 force forced：num=' + num + ' before=' + before.toFixed(1) + ' after=' + after.toFixed(1));
     return 'forced';
   } catch (err) {
     const be = err as BusinessError;
