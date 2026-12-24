@@ -119,11 +119,11 @@ if (sdkPlatform && compileSdkVersion && compileSdkVersion !== sdkPlatform) {
 if (modelVersion && sdkPlatform && modelVersion !== sdkPlatform) {
   problems.push('oh-package modelVersion=' + modelVersion + ' but CLI SDK platformVersion=' + sdkPlatform + ' (hvigor 要求两者相等)');
 }
-// scan-fix(B7): 「三件套必须完全相等」(BUILD_ENV.md:45)的旧门禁只盖了 2/3——
-// compatibleSdkVersion 只打印不比对、hvigor-config.json5 的 modelVersion 从不校验,
-// 漂移能穿过门禁到 hvigor 深处才以更难读的报错炸出来。此处补齐两条相等性断言。
+// scan-fix(B7)+复查处置: compatibleSdkVersion 低于 platformVersion 是 HarmonyOS 合法配置
+// (兼容性下限本可低于编译 SDK),不应硬失败——降级为警告,保留漂移可见性而不阻断合法构建。
+// compileSdkVersion / modelVersion 仍为硬门禁(hvigor 真要求相等)。本仓库三件套恒 26.0.0,行为不变。
 if (compatibleSdkVersion && sdkPlatform && compatibleSdkVersion !== sdkPlatform) {
-  problems.push('compatibleSdkVersion=' + compatibleSdkVersion + ' but CLI SDK platformVersion=' + sdkPlatform + ' (三件套须相等)');
+  console.warn('[link] compatibleSdkVersion=' + compatibleSdkVersion + ' 与 CLI SDK platformVersion=' + sdkPlatform + ' 不一致(HarmonyOS 合法,请确认是否有意)');
 }
 if (modelVersion && fs.existsSync(hvCfg)) {
   const hvModel = pick(/"modelVersion"\s*:\s*"([^"]+)"/, readText(hvCfg));

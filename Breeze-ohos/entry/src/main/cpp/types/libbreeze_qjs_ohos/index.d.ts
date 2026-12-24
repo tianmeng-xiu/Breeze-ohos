@@ -68,7 +68,8 @@ export interface BreezeQjsModule {
   stats(): string;
 
   /** F7：同步把 host_routes 的 cache 落盘队列排空（等最后一份快照 fs::write 完成）。
-   *  onBackground 调用兜底：异步落盘在「set 后立刻被杀」的窗口里可能丢最后一笔。恒返回 "ok"。 */
+   *  拟在 onBackground 调用兜底（异步落盘在「set 后立刻被杀」的窗口里可能丢最后一笔）；
+   *  当前 App 侧尚未接线，恒返回 "ok"。 */
   cacheFlush(): string;
 
   // ---------------------------------------------------------- 异步函数（Promise；Rust 走 napi_async_work，永不占主线程）

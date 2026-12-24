@@ -265,7 +265,8 @@ fn write_snapshot_at(path: &str, obj: &serde_json::Map<String, Value>) -> usize 
 // 新份写出时 DONE 一并追平（见 flush_now）。
 //
 // 丢失窗口（如实注明）：进程在 set 后立刻被杀，可能丢最后一笔（快照还在队列/正在写）。
-// App 侧会在 onBackground 调 cacheFlush（⇒ flush_now）兜底，把最后一笔同步等完。
+// 兜底手段已就绪（cacheFlush ⇒ flush_now 同步排空落盘队列），但 App 侧尚未在 onBackground
+// 接线调用——接线涉及同步 flush 在后台窗口的耗时，需单独真机验证，故当前丢失窗口仍开放。
 
 /// 一份待落盘快照 + 入队序号。
 struct PersistJob {

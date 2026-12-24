@@ -321,7 +321,7 @@ export async function deobfuscatePixelMap(
     // 用的不是「水平分块倒序」这套混淆(不同分块方案/未混淆/竖向分块),倒序重排只会把正常图
     // 重排成花屏。加自证否决:重排后纵向不连续总量显著上升(>5%)说明本图根本不是该方案混淆的
     // 产物(对称性:真混淆图重排必下降,见 keepRearranged 注释),此时写回=造花屏,弃。
-    // 真混淆图走 force 必是下降或持平(增益<0.5% 的均匀页重排与否肉眼无别),不受否决影响。
+    // 真混淆图走 force 必是下降或持平(均匀页重排与否肉眼无别),不受否决影响。
     if (after > before * 1.05) {
       recordVerdict(tag + ' ' + intent + ba + ' => vetoed（重排变差,疑非倒序分块方案,不写回）');
       return '';
@@ -332,7 +332,7 @@ export async function deobfuscatePixelMap(
   } catch (err) {
     const be = err as BusinessError;
     Logger.w('反混淆失败 code=' + be.code + ' message=' + be.message);
-    recordVerdict(chapterIdStr + ' - - - => skip-err:' + be.message.slice(0, 40));
+    recordVerdict(chapterIdStr + ' - - - => skip-err:' + String(be.message ?? '').slice(0, 40));
     return '';
   }
 }
