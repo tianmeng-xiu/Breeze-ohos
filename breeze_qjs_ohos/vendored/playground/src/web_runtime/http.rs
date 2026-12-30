@@ -716,7 +716,7 @@ async fn ensure_http_target_allowed(url: &str) -> AnyResult<()> {
         .await
         .with_context(|| crate::tr!("failed-to-parse-domain", host = host))?;
     for socket in resolved {
-        if is_private_or_local_ip(socket.ip()) {
+        if is_blocked_resolved_ip(socket.ip()) {
             // patch(breeze-ohos): 把命中的解析 IP 附在消息里，诊断页可直接
             // 看到代理实际下发的 fake-IP 段，便于核对放行清单。
             return Err(anyhow!(
@@ -759,6 +759,20 @@ fn is_private_or_local_ipv6(ip: Ipv6Addr) -> bool {
     ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local()
 }
 
+/// patch(breeze-ohos): 「域名解析结果」专用判定——比字面 IP 路径多放行 ULA(fc00::/7)。
+/// 真机实测 FlClash 类网关的 IPv6 fake-IP 落在 fd00::/8（fdfe:dcba:9876::/64），
+/// 与 is_private_or_local_ipv6 的 is_unique_local() 相撞导致「开 VPN 全被拦」。
+/// ULA 在家庭内网极少作为业务地址（国内家宽 IPv6 是 2408:: 全局单播），放行它
+/// 换 VPN 可用性是划算的；字面 IP 形态（http://[fd..]/…）仍走全量拦截。
+fn is_blocked_resolved_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.is_unspecified() || v6.is_unicast_link_local()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,6 +810,34 @@ mod tests {
         for ip in blocked {
             assert!(is_private_or_local_ipv4(ip), "{ip} should be blocked");
         }
+    }
+
+    // patch(breeze-ohos): 解析路径判定——IPv6 ULA fake-IP（FlClash 实测
+    // fdfe:dcba:9876::/64）必须放行；字面 IP 路径（is_private_or_local_ip）
+    // 仍拦 ULA。s144 只修了 IPv4，IPv6 ULA 被 is_unique_local 拦导致 VPN 下全灭。
+    #[test]
+    fn resolved_path_allows_ula_fake_ip() {
+        use std::net::{Ipv4Addr as V4, Ipv6Addr as V6};
+        let allowed_resolved = [
+            V6::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 0x000b),
+            V6::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 0x000e),
+            V6::new(0xfd00, 0, 0, 0, 0, 0, 0, 1),
+            V4::new(198, 18, 0, 11),
+        ];
+        for ip in allowed_resolved {
+            assert!(!is_blocked_resolved_ip(ip.into()), "{ip} should be allowed (resolved)");
+        }
+        let blocked_resolved = [
+            V6::new(0, 0, 0, 0, 0, 0, 0, 1),
+            V6::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            V4::new(192, 168, 0, 1),
+            V4::new(169, 254, 169, 254),
+        ];
+        for ip in blocked_resolved {
+            assert!(is_blocked_resolved_ip(ip.into()), "{ip} should be blocked (resolved)");
+        }
+        // 字面 IP 路径：ULA 仍拦
+        assert!(is_private_or_local_ipv6(V6::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 0x000b)));
     }
 
     #[tokio::test]
