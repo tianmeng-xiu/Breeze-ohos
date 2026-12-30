@@ -1019,7 +1019,14 @@ struct DetailPage {
             }
             .width('100%')
             .alignItems(VerticalAlign.Top)
-            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 12 })
+            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: 16 })
+            .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
+            .backgroundColor(Theme.cardColor(this.isDark))
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
+            .linearGradient({ angle: 135, colors: [[Theme.cardColor(this.isDark), 0.0], [Theme.brandTint(this.isDark), 1.0]] })
 
             // ---- 动作行（阅读 / 书架 / 点赞 / 评论）----
             // 用 ActionBtn（@Component）而不是本页 @Builder：@Builder 形参按值传递，
