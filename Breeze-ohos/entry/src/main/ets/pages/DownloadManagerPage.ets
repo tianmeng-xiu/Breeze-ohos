@@ -66,7 +66,7 @@ struct DownloadManagerPage {
         fontColor: Theme.error,
         action: (): void => {
           try {
-            fs.rmSync(this.root + '/' + name, { recursive: true });
+            ComicDownloadService.removeTreeSync(this.root + '/' + name);
           } catch (e) {
             promptAction.showToast({ message: '删除失败：' + (e as Error).message, duration: 2000 });
           }
@@ -93,7 +93,7 @@ struct DownloadManagerPage {
         action: (): void => {
           for (const name of this.packages) {
             try {
-              fs.rmSync(this.root + '/' + name, { recursive: true });
+              ComicDownloadService.removeTreeSync(this.root + '/' + name);
             } catch (e) {
               // 单个失败跳过,继续清其余。
             }

@@ -98,6 +98,28 @@ export class ComicDownloadService {
     return await pickRoot(ctx);
   }
 
+  /**
+   * 递归删除目录树。HarmonyOS fileIo 没有 rmSync(本 SDK 实测编译报错),只有
+   * unlink(文件)+ rmdir(仅空目录),递归删除必须自行后序遍历。路径不存在视为成功(幂等)。
+   */
+  static removeTreeSync(path: string): void {
+    let st: fs.Stat;
+    try {
+      st = fs.statSync(path);
+    } catch (e) {
+      return;
+    }
+    if (!st.isDirectory()) {
+      fs.unlinkSync(path);
+      return;
+    }
+    const names: string[] = fs.listFileSync(path);
+    for (const name of names) {
+      ComicDownloadService.removeTreeSync(path + '/' + name);
+    }
+    fs.rmdirSync(path);
+  }
+
   /** 下载到用户选定的公共下载目录/<漫画名>/(目录来源与持久化见 readSavedRoot/pickRoot)。 */
   static async downloadComic(ctx: common.UIAbilityContext, sourceId: string, title: string,
     chapters: ChapterInfo[], onProgress: (p: DownloadProgress) => void): Promise<string> {
