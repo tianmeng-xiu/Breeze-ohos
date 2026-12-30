@@ -77,7 +77,7 @@ struct DownloadManagerPage {
                 .margin({ top: Gap.md })
                 .color(Theme.brandOf(this.isDark))
             }
-            .width('100%')
+            .width('calc(100% - 32vp)')
             .alignItems(HorizontalAlign.Start)
             .padding(Dim.pagePadding)
             .backgroundColor(Theme.cardColor(this.isDark))
@@ -104,7 +104,7 @@ struct DownloadManagerPage {
               .maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
-          .width('100%')
+          .width('calc(100% - 32vp)')
           .padding(Dim.pagePadding)
           .backgroundColor(Theme.cardColor(this.isDark))
           .borderRadius(Rad.card)
@@ -166,6 +166,7 @@ struct DownloadManagerPage {
                 .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.md, bottom: Gap.md })
               }, (name: string) => name)
             }
+            .width('calc(100% - 32vp)')
             .backgroundColor(Theme.cardColor(this.isDark))
             .borderRadius(Rad.card)
             .borderWidth(0.5)

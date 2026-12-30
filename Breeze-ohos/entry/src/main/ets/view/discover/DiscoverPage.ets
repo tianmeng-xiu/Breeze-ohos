@@ -262,9 +262,36 @@ export struct DiscoverPage {
       if (seq !== this.popularSeq) {
         return;
       }
-      this.animContent((): void => {
-        this.errorMsg = '排行榜加载失败';
-      });
+      // 当前图源可能因 VPN 路由或站点策略不可达，顺序尝试其它已启用图源，避免整页直接失败。
+      let recovered: MangaSummary[] | null = null;
+      for (let i = 0; i < this.sources.length; i++) {
+        if (i === this.sourceIndex) {
+          continue;
+        }
+        const fallback: MangaSource | null = SourceManager.getInstance().get(this.sources[i].id);
+        if (fallback === null) {
+          continue;
+        }
+        try {
+          const candidate: MangaSummary[] = await fallback.fetchPopular(1);
+          if (candidate.length > 0) {
+            recovered = candidate;
+            break;
+          }
+        } catch (_fallbackErr) {
+          // 继续尝试下一个图源，最终才显示统一错误态。
+        }
+      }
+      if (recovered !== null) {
+        this.animContent((): void => {
+          this.items = recovered as MangaSummary[];
+          this.errorMsg = '';
+        });
+      } else {
+        this.animContent((): void => {
+          this.errorMsg = '排行榜加载失败，请检查 VPN 或网络连接';
+        });
+      }
     } finally {
       // scan-fix(C11): 旧批的 finally 不得熄掉新批的 loading 态
       if (seq === this.popularSeq) {

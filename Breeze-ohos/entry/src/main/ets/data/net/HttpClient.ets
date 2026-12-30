@@ -146,17 +146,33 @@ export class HttpClient {
       options.extraData = body;
     }
 
-    const req: http.HttpRequest = http.createHttp();
     let res: http.HttpResponse | null = null;
-    try {
-      res = await req.request(url, options);
-    } catch (err) {
-      const be = err as BusinessError;
-      // scan-fix(C18): URL 脱敏(只留 host+path,查询串含用户搜索词)
-      Logger.e('网络请求失败 ' + this.urlForLog(url) + ' code=' + be.code + ' message=' + be.message);
-      throw new Error('网络请求失败(' + be.code + ')：' + (be.message ? be.message : '请检查网络连接'));
-    } finally {
-      req.destroy();
+    let lastCode: number = 0;
+    let lastMessage: string = '';
+    // VPN 切换时系统网络可能在首个连接上返回 DNS/连接错误，允许一次短暂重试。
+    for (let attempt: number = 0; attempt < 2; attempt++) {
+      const req: http.HttpRequest = http.createHttp();
+      try {
+        res = await req.request(url, options);
+        break;
+      } catch (err) {
+        const be = err as BusinessError;
+        lastCode = be.code;
+        lastMessage = be.message ? be.message : '请检查网络连接';
+        if (attempt === 1) {
+          Logger.e('网络请求失败 ' + this.urlForLog(url) + ' code=' + be.code + ' message=' + be.message);
+        }
+      } finally {
+        req.destroy();
+      }
+      if (attempt === 0) {
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, 350);
+        });
+      }
+    }
+    if (res === null && lastMessage.length > 0) {
+      throw new Error('网络请求失败(' + lastCode + ')：' + lastMessage);
     }
     if (res === null) {
       throw new Error('网络请求未返回结果：' + this.urlForLog(url));
