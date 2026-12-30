@@ -27,7 +27,10 @@
       }
     ],
     "requestPermissions": [
-      { "name": "ohos.permission.INTERNET" }
+      { "name": "ohos.permission.INTERNET" },
+      // 多网络态(VPN/蜂窝+WiFi 并存)下系统网络栈选网需查网络能力;缺此权限时
+      // VPN 开启态请求可全失败(单网络无 VPN 时正常)。v1.24.0 批曾误判「只 http 就不需要」移除。
+      { "name": "ohos.permission.GET_NETWORK_INFO" }
     ]
   }
 }

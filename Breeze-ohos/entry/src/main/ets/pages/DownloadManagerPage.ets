@@ -181,6 +181,10 @@ struct DownloadManagerPage {
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: Dim.contentBottomReserve })
         }
         .width('100%')
+        // Scroll 的子内容短于视口时整块会被垂直居中(顶底留白均分);内层 Column 高度 auto
+        // 不被拉伸,单靠 justifyContent(Start)  pin 不住。minHeight 100% 把 Column 撑到视口
+        // 高,Start 才真正顶对齐;内容超视口时 minHeight 不生效,滚动照常。
+        .constraintSize({ minHeight: '100%' })
         .justifyContent(FlexAlign.Start)
         .alignItems(HorizontalAlign.Start)
       }
