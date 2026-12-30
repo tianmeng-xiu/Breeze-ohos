@@ -20,6 +20,19 @@ export interface DownloadProgress {
   file: string;
 }
 
+function paddedNumber(value: number): string {
+  return value < 10 ? '000' + value : (value < 100 ? '00' + value : (value < 1000 ? '0' + value : '' + value));
+}
+
+function safeFileName(value: string): string {
+  let out: string = value.trim();
+  if (out.length === 0) {
+    out = 'comic';
+  }
+  out = out.replace(/[\\/:*?"<>|]/g, '_');
+  return out.length > 64 ? out.slice(0, 64) : out;
+}
+
 export class ComicDownloadService {
   /** 下载到 filesDir/downloads/<漫画名>/，避免需要额外存储权限。 */
   static async downloadComic(ctx: common.UIAbilityContext, sourceId: string, title: string,
@@ -31,7 +44,7 @@ export class ComicDownloadService {
     const ordered: ChapterInfo[] = chapters.slice().sort((a: ChapterInfo, b: ChapterInfo) => {
       return a.index - b.index;
     });
-    const root: string = ctx.filesDir + '/downloads/' + this.safeName(title);
+    const root: string = ctx.filesDir + '/downloads/' + safeFileName(title);
     fs.mkdirSync(root, true);
     let completed: number = 0;
     for (let i = 0; i < ordered.length; i++) {
@@ -39,7 +52,7 @@ export class ComicDownloadService {
       const pages: PageImage[] = (await source.fetchPages(chapter.id)).slice().sort((a: PageImage, b: PageImage) => {
         return a.index - b.index;
       });
-      const chapterDir: string = root + '/' + this.number(i + 1) + '_' + this.safeName(chapter.title);
+      const chapterDir: string = root + '/' + paddedNumber(i + 1) + '_' + safeFileName(chapter.title);
       fs.mkdirSync(chapterDir, true);
       for (let j = 0; j < pages.length; j++) {
         const page: PageImage = pages[j];
@@ -47,7 +60,7 @@ export class ComicDownloadService {
         const packer: ESObject = image.createImagePacker() as ESObject;
         const options: ESObject = { format: 'image/jpeg', quality: 92 };
         const bytes: ArrayBuffer = await packer.packToData(map, options) as ArrayBuffer;
-        const fileName: string = chapterDir + '/' + this.number(j + 1) + '.jpg';
+        const fileName: string = chapterDir + '/' + paddedNumber(j + 1) + '.jpg';
         const file: fs.File = await fs.open(fileName, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
         try {
           await fs.write(file.fd, bytes);
@@ -68,18 +81,5 @@ export class ComicDownloadService {
       await fs.close(mf);
     }
     return root;
-  }
-
-  private static number(value: number): string {
-    return value < 10 ? '000' + value : (value < 100 ? '00' + value : (value < 1000 ? '0' + value : '' + value));
-  }
-
-  private static safeName(value: string): string {
-    let out: string = value.trim();
-    if (out.length === 0) {
-      out = 'comic';
-    }
-    out = out.replace(/[\\/:*?"<>|]/g, '_');
-    return out.length > 64 ? out.slice(0, 64) : out;
   }
 }
