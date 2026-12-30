@@ -28,6 +28,7 @@ import { Anim } from '../common/Anim';
 import { TabAutoHide } from '../common/TabAutoHide';
 import { LoadingView, EmptyView, ErrorView } from '../common/StateViews';
 import { SourceCover } from '../common/SourceCover';
+import { CoverImage } from '../common/CoverImage';
 import { MangaRepository } from '../../data/db/MangaRepository';
 import { MangaSummary, ReadProgress } from '../../data/model/Models';
 import { DetailParams } from '../detail/DetailParams';
@@ -507,9 +508,7 @@ export struct BookshelfPage {
       Stack({ alignContent: Alignment.BottomEnd }) {
         // s124 需求 2（用户 m00271）：没有封面 ⇒ 铺该图源的默认封面，不再兜 $r('app.media.ic_app')
         // （app 图标跟这本书、跟它的源都没关系 = 用户眼里的"白屏/占位图"）。
-        // ★只在**有封面**时才挂这枚带 sharedTransition 的真实 Image：共享元素转场要求两端各一枚
-        // 真实节点且 id 成对，没有图可飞就不该占这个 id（书架封面无受控缓存那条开放项不变，
-        // 见 view/common/CoverImage.ets 文件头的说明）。
+        // ★空封面不占转场 id 的口径不变（共享元素两端 id 成对才飞，见 CoverImage.heroId）。
         if (item.coverUrl.length === 0) {
           SourceCover({
             sourceId: item.sourceId,
@@ -518,44 +517,27 @@ export struct BookshelfPage {
             glyphSize: 26
           })
         } else {
-          Image(item.coverUrl.length > 0 ? item.coverUrl : $r('app.media.ic_app'))
+          // s146：裸 Image(coverUrl) 换成 CoverImage —— 裸 Image 由组件自发宿主请求、不带
+          // 插件源要的风控/来源头（Cookie/Referer/UA 由插件在 fetchImage 里拼），防盗链域
+          // 403 后露出底色 = 用户报的「书架封面黑色，点进去却正常」（详情页 DetailCover 一直
+          // 走 ImageCache.loadCover 带 sourceId，故详情正常）。与 s116 首页/发现/记录页同修。
+          // ★共享元素转场改由 CoverImage.heroId 承担（挂容器根、与 DetailPage DetailCover
+          //   逐字同参），id 规则 'cover_' + sourceId + '_' + 作品 id 不变 ⇒ 与详情页头图仍成对；
+          //   「没有图可飞就不占 id」的口径不变（空封面走上面的 SourceCover 分支）。
+          // ★管理态选中描边（原挂 Image 属性）与 re-ui 投影随调用点属性走；淡入由 fade 承担。
+          CoverImage({
+            coverUrl: item.coverUrl,
+            sourceId: item.sourceId,
+            heroId: 'cover_' + item.sourceId + '_' + item.id,
+            radius: Rad.sm,
+            fade: true
+          })
             .width('100%')
             .aspectRatio(Dim.coverRatio)
-            .objectFit(ImageFit.Cover)
-            .borderRadius(Rad.sm)
-            .backgroundColor(Theme.coverColor(this.isDark))
-            .draggable(false)
-            // re-ui：封面换官方图片内容过渡（@since 21，image.d.ts:1722）—— 占位色 → 真图
-            // 淡入而非硬切；配合下方 1px 内描边，浅色模式下封面不再"糊"进白底。
-            .contentTransition(ContentTransitionEffect.OPACITY)
-            // s124 需求 1：选中态走**属性级**表达式（不只看徽标那个 if 分支）⇒ V1 的属性刷新
-            // 是这一套里最稳的一条路，万一条件渲染的刷新边界出问题，这圈品牌描边仍然如实反映选中集。
-            // ★s127 实测：这句「万一」真的发生了（@Builder 值传参不随 selIds 刷新 = 只有描边没有勾，
-            //   见下面徽标那段的说明）。这圈描边就是当时留下的一半正确答案，徽标现改为内联条件渲染。
-            // 管理态下才可能出现（宽 2），非管理态恒 0 ⇒ 与 re-ui 那条 1px 描边互不干扰。
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
             .border({
               width: this.editing && this.isSelected(item) ? 2 : 0,
               color: Theme.brandOf(this.isDark)
-            })
-            // re-ui：一层极淡投影把封面从页面底色上"抬"起来。画在 Image 本身（不是外层 Stack）
-            // 才会跟随封面圆角，画在 Stack 上会得到一圈直角方影。阴影色走 Theme.shadowCard。
-            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: Gap.xs, offsetX: 0 })
-            // s30 第 7 条「从哪来、到哪去」：这枚封面与详情页头图共享同一条转场线（id 规则 =
-            // 'cover_' + sourceId + '_' + 作品 id，两边必须逐字符一致；带 sourceId 是因为不同源的
-            // 作品 id 会撞号）。API = sharedTransition（common.d.ts:20241，@since 7，classic router 兼容）。
-            // ★ id 只能配在两页各一枚组件上：详情页「相关推荐」那批 DetailCover 刻意**不带** id，
-            //   否则一页内同 id 超两枚 = 撞 SDK 上限，转场会挑错目标。
-            // s31 第 6 条（用户原话「从书架点开书本和关闭书本的时候动画应当统一……适当放缓动画速度」）：
-            // 时长从 contentIn(220) 换 pageHero(360)，与 pages/DetailPage.ets 头图那一枚**逐字同参**。
-            // 为什么必须两边同值：共享元素两端各自的 options 里 duration/curve 谁生效由框架决定，
-            // 两边不同值时进入与退出的观感会不对称（这正是用户说的「点开是一套、关闭是另一套」）。
-            .sharedTransition('cover_' + item.sourceId + '_' + item.id, {
-              duration: Anim.pageHero,
-              curve: Anim.curveEaseOut(),
-              type: SharedTransitionEffectType.Exchange,
-              // s32 第 1 条：飞行的封面必须压在目标页之上（默认 0 会被目标页不透明根底盖住
-              // ⇒ 返回时看不见封面飞回，只剩淡出 = 两个方向观感不一致）。三处同值。
-              zIndex: Anim.heroZ
             })
         }
 

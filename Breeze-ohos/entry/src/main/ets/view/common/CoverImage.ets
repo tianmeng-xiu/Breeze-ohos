@@ -14,9 +14,12 @@
  * s124 需求 2（用户 m00271）：确认取不到封面 ⇒ 铺该图源的默认封面 SourceCover（不再是纯底色）。
  *   源名不要求调用方传：本件自己按 sourceId 问 SourceManager.nameOf（同步内存查表，无 IO），
  *   三处调用点的入参因此一字未改。宿主直连（sourceId 空）时源名为空 ⇒ SourceCover 只画图形。
- * ★ 书架（view/bookshelf/BookshelfPage.ets）的封面**没有**换成本组件：那一枚带共享元素转场
- *   id（与详情页头图成对，见 s30 第 7 条 / §35 第 4 条）+ 内容过渡 + 投影，转场只能配在真实
- *   节点上、不能隔着自定义组件配 ⇒ 它仍走裸 Image，已按开放项登记（书架封面无受控缓存）。
+ * ★ s146：书架（view/bookshelf/BookshelfPage.ets）的封面已换成本组件 —— 此前它是全仓最后一处
+ *   裸 `Image(coverUrl)`（Image 组件自发宿主请求、不带插件源要的风控/来源头 ⇒ 防盗链域 403
+ *   露出底色 = 用户眼里的「黑块」），因共享元素转场约束被落下（s116 时登记的开放项）。
+ *   现在 heroId 非空即参与转场，参数与 pages/DetailPage.ets DetailCover 逐字同值；转场挂
+ *   **容器根**（同 DetailCover s30 第 7 条口径：PixelMap 未解码那帧飞出去的是稳定尺寸的
+ *   占位块而不是半张图）。
  * 依赖：data/image/ImageCache、view/common/Theme；@kit.ImageKit。
  */
 import { image } from '@kit.ImageKit';
@@ -25,6 +28,7 @@ import { Theme, Gap, Rad } from './Theme';
 import { SourceCover } from './SourceCover';
 import { ImageCache } from '../../data/image/ImageCache';
 import { SourceManager } from '../../data/source/SourceManager';
+import { Anim } from './Anim';
 
 @Component
 export struct CoverImage {
@@ -47,6 +51,12 @@ export struct CoverImage {
   elevate: boolean = false;
   /** true = 官方图片内容过渡淡入（同上，各处原值不同 ⇒ 由调用方给） */
   fade: boolean = false;
+  /**
+   * s146：共享元素转场 id（与详情页头图成对，规则 'cover_' + sourceId + '_' + 作品 id，
+   * 两边逐字符一致）。空串 = 不参与转场（SDK：id 为空串则不施加共享转场）。
+   * ★一页内同 id 至多两枚组件，超了会撞 SDK 上限挑错目标（纪律同 DetailPage DetailCover.heroId）。
+   */
+  @Prop heroId: string = '';
   @StorageProp('isDark') isDark: boolean = false;
 
   @State pm: image.PixelMap | undefined = undefined;
@@ -186,5 +196,14 @@ export struct CoverImage {
     .borderRadius(this.radius)
     .clip(true)
     .backgroundColor(Theme.coverColor(this.isDark))
+    // s146：书架 ↔ 详情页共享元素转场。挂容器根（同 DetailCover s30 第 7 条口径），
+    // 参数与 pages/DetailPage.ets DetailCover 逐字同值（同 duration/curve/type/zIndex，
+    // 两边不同值会让进出观感不对称）。heroId 空串 = SDK 语义「不施加共享转场」。
+    .sharedTransition(this.heroId, {
+      duration: Anim.pageHero,
+      curve: Anim.curveEaseOut(),
+      type: SharedTransitionEffectType.Exchange,
+      zIndex: Anim.heroZ
+    })
   }
 }
