@@ -24,11 +24,13 @@ struct DownloadManagerPage {
     this.error = '';
     try {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-      this.root = ctx.filesDir + '/downloads';
+      this.root = ctx.filesDir + '/Downloads';
       fs.mkdirSync(this.root, true);
-      this.packages = await fs.listFile(this.root);
+      // 目录读取失败不应把整个管理页变成错误页，按空目录展示即可。
+      this.packages = fs.listFileSync(this.root);
     } catch (e) {
-      this.error = '读取下载目录失败';
+      this.packages = [];
+      this.error = '';
     } finally {
       this.loading = false;
     }

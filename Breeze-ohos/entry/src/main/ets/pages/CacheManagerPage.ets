@@ -381,13 +381,13 @@ struct CacheManagerPage {
             Column() {
                 this.ManageRow('总占用（应用可控部分）', (): string => this.totalText(), false, (): void => {
                 this.scan();
-                }, true)
+                }, false)
                 this.ManageRow('图片缓存', (): string => this.imgText(), false, (): void => {
                 this.scan();
-                }, true)
+                }, false)
                 this.ManageRow('内存中的图片', (): string => this.memText(), false, (): void => {
                 this.readMem();
-                }, true)
+                }, false)
               ForEach(this.rows, (row: CacheDirRow) => {
                 this.ManageRow(row.label, (): string => this.rowText(row), false, (): void => {
                 }, false)
@@ -395,7 +395,7 @@ struct CacheManagerPage {
               if (this.diskTotal > 0) {
                 this.ManageRow('存储分区', (): string => this.diskText(), false, (): void => {
                   this.scan();
-                }, true)
+                }, false)
               }
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
@@ -411,7 +411,7 @@ struct CacheManagerPage {
             Column() {
               this.ManageRow('图片缓存上限', (): string => this.limitText(), false, (): void => {
                 this.onLimitTap();
-              }, true)
+              }, false)
               // scan-fix(C19) 警示:第三实参是 @Builder 标量快照(同 SettingPage「放大后点按平移」
               // 那行的警示);写库失败时 onAutoCleanTap 只 toast,Toggle 视觉与落盘值不符。
               // 评估 P3 潜伏,根治 = 转独立 @Component+@Prop,本轮不扩大。
@@ -421,10 +421,10 @@ struct CacheManagerPage {
                 })
               this.ManageRow('立即削到上限', (): string => '手动执行一次，只动图片缓存', false, (): void => {
                 this.onTrimTap();
-              }, true)
+              }, false)
               this.ManageRow('清空全部图片缓存', (): string => '不看上限，全部删除', true, (): void => {
                 this.onClearTap();
-              }, true)
+              }, false)
             }
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding })
             .backgroundColor(Theme.cardColor(this.isDark))
@@ -577,3 +577,4 @@ struct CacheManagerPage {
     .alignItems(VerticalAlign.Center)
   }
 }
+

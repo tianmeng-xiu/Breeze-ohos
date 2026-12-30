@@ -34,7 +34,7 @@ function safeFileName(value: string): string {
 }
 
 export class ComicDownloadService {
-  /** 下载到 filesDir/downloads/<漫画名>/，避免需要额外存储权限。 */
+  /** 下载到 filesDir/Downloads/<漫画名>/，避免需要额外存储权限。 */
   static async downloadComic(ctx: common.UIAbilityContext, sourceId: string, title: string,
     chapters: ChapterInfo[], onProgress: (p: DownloadProgress) => void): Promise<string> {
     const source = SourceManager.getInstance().get(sourceId);
@@ -44,7 +44,7 @@ export class ComicDownloadService {
     const ordered: ChapterInfo[] = chapters.slice().sort((a: ChapterInfo, b: ChapterInfo) => {
       return a.index - b.index;
     });
-    const root: string = ctx.filesDir + '/downloads/' + safeFileName(title);
+    const root: string = ctx.filesDir + '/Downloads/' + safeFileName(title);
     fs.mkdirSync(root, true);
     let completed: number = 0;
     for (let i = 0; i < ordered.length; i++) {

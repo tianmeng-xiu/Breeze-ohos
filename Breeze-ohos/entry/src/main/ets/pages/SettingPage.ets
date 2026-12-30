@@ -90,7 +90,7 @@ struct SettingPage {
   aboutToAppear(): void {
     this.reload();
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-    this.downloadDir = ctx.filesDir + '/downloads';
+    this.downloadDir = ctx.filesDir + '/Downloads';
     // 占用统计与其余字段分开：其余字段都是同步读，统计是异步 I/O，
     // 不该被「改完 UA / 清完 Cookie」这类无关刷新反复触发。
     this.measureCache();
