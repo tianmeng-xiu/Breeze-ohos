@@ -732,12 +732,18 @@ fn is_private_or_local_ip(ip: IpAddr) -> bool {
 }
 
 fn is_private_or_local_ipv4(ip: Ipv4Addr) -> bool {
+    // patch(breeze-ohos): 不用 Ipv4Addr::is_private()——它按 Rust std 口径把
+    // 198.18.0.0/15（Clash 类 VPN 的 fake-IP 段）和 100.64.0.0/10（CGNAT，
+    // 也常被代理网关用作 fake-IP）都算私有，导致「开 VPN 后域名解析出的
+    // fake-IP 被当内网拦掉」。这里收窄为只拦真正的本机/内网/链路本地段，
+    // 放行上述两个保留段：它们不是用户 LAN，不构成 SSRF 面。
     let [a, b, ..] = ip.octets();
     ip.is_loopback()
-        || ip.is_private()
-        || ip.is_link_local()
         || ip.is_unspecified()
-        || (a == 100 && (64..=127).contains(&b))
+        || ip.is_link_local()
+        || a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
 }
 
 fn is_private_or_local_ipv6(ip: Ipv6Addr) -> bool {
