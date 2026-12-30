@@ -373,6 +373,13 @@ export struct MinePage {
                 Logger.ex('打开缓存管理页失败', err as Object);
               });
             }, 'storage'),
+            new MineMenuItem('下载管理', (): string => {
+              return '查看下载位置与正在进行的任务';
+            }, () => {
+              router.pushUrl({ url: 'pages/DownloadManagerPage' }).catch((err: Object): void => {
+                Logger.ex('打开下载管理失败', err as Object);
+              });
+            }, 'storage'),
             new MineMenuItem('清理缓存', (): string => {
               return '';
             }, () => {

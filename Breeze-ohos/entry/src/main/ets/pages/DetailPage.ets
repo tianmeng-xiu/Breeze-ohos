@@ -305,8 +305,6 @@ struct DetailPage {
   @State chapterError: string = '';
   /** 动作进行中标记（防连点重复提交） */
   @State busy: string = '';
-  @State downloadText: string = '下载全部';
-  @State downloadProgress: number = 0;
 
   aboutToDisappear(): void {
     // scan-fix(L1)：先关存活闸并抬世代，在途 loadCover 的迟到回包从此不进持有账本
@@ -613,26 +611,20 @@ struct DetailPage {
       return;
     }
     this.busy = 'download';
-    this.downloadProgress = 0;
-    this.downloadText = '准备下载…';
+    this.toast('正在下载中');
     try {
-      const root: string = await ComicDownloadService.downloadComic(
+      await ComicDownloadService.downloadComic(
         getContext(this) as common.UIAbilityContext,
         this.sourceId,
         this.title,
         this.chapters,
-        (p: DownloadProgress): void => {
-          const total: number = p.chapters > 0 ? p.chapters : 1;
-          this.downloadProgress = (p.chapter - 1 + (p.pages > 0 ? p.page / p.pages : 1)) / total;
-          this.downloadText = '下载中 ' + p.chapter + '/' + p.chapters + ' · ' + p.page + '/' + p.pages;
-        });
-      this.downloadText = '已下载 · ' + root;
+        (_p: DownloadProgress): void => {});
       this.toast('下载完成，文件已按章节与页码排序');
     } catch (e) {
-      this.downloadText = '下载失败，点击重试';
       this.toast('下载失败：' + errBriefForScreen(errTextOf(e), '请检查网络后重试'));
     } finally {
       this.busy = '';
+      AppStorage.setOrCreate<string>('downloadStatus', '');
     }
   }
 
@@ -1043,7 +1035,7 @@ struct DetailPage {
               })
               ActionBtn({
                 label: this.busy === 'download' ? '下载中' : '下载',
-                sub: this.busy === 'download' ? this.downloadText : (this.downloadText === '下载全部' ? '离线保存全部章节' : this.downloadText),
+                sub: '离线保存全部章节',
                 usable: this.hasChapters() && this.busy.length === 0,
                 primary: false,
                 onGo: (): void => {
@@ -1053,14 +1045,6 @@ struct DetailPage {
             }
             .width('100%')
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16 })
-
-            if (this.busy === 'download' || this.downloadProgress > 0) {
-              Progress({ value: this.downloadProgress * 100, total: 100, type: ProgressType.Linear })
-                .width('100%')
-                .height(4)
-                .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
-                .color(Theme.brandOf(this.isDark))
-            }
 
             Row({ space: 10 }) {
               ActionBtn({

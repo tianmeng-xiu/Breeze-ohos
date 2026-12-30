@@ -81,7 +81,6 @@ struct SettingPage {
   @State cachePhase: string = CacheUsageText.P_MEASURING;
   @State cacheBytes: number = 0;
   @State cacheFiles: number = 0;
-  @State downloadDir: string = '';
   /** 统计在途标记：连点与 reload 复用同一次统计，不并发跑两遍 */
   @State cacheBusy: boolean = false;
   /** 统计轮次序号（不进 @State：只用来判迟到，不参与渲染），见 measureCache */
@@ -89,8 +88,6 @@ struct SettingPage {
 
   aboutToAppear(): void {
     this.reload();
-    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-    this.downloadDir = ctx.filesDir + '/Downloads';
     // 占用统计与其余字段分开：其余字段都是同步读，统计是异步 I/O，
     // 不该被「改完 UA / 清完 Cookie」这类无关刷新反复触发。
     this.measureCache();
@@ -853,15 +850,6 @@ struct SettingPage {
                   });
                 })
               // 第 5 条(1)：卡片底色与页面底色已有层次，不再画明显分割线，行距由 padding 提供
-              this.ManageRow('下载管理',
-                (): string => {
-                  return this.downloadDir.length > 0 ? this.downloadDir : '查看已下载漫画与默认位置';
-                },
-                false, 'storage', (): void => {
-                  router.pushUrl({ url: 'pages/DownloadManagerPage' }).catch((err: Object): void => {
-                    Logger.ex('打开下载管理页失败', err as Object);
-                  });
-                })
               this.ManageRow('清空图片缓存',
                 (): string => {
                   return '清掉已下载的图片文件，阅读记录与书架不受影响';

@@ -10,6 +10,9 @@ import { SectionTitle } from '../view/common/SettingsKit';
 @Component
 struct DownloadManagerPage {
   @StorageProp('isDark') isDark: boolean = false;
+  @StorageProp('downloadStatus') downloadStatus: string = '';
+  @StorageProp('downloadTitle') downloadTitle: string = '';
+  @StorageProp('downloadProgress') downloadProgress: number = 0;
   @State root: string = '';
   @State packages: string[] = [];
   @State loading: boolean = true;
@@ -50,6 +53,34 @@ struct DownloadManagerPage {
       })
       Scroll() {
         Column() {
+          if (this.downloadStatus === 'downloading') {
+            SectionTitle({ title: '正在下载' })
+            Column() {
+              Text(this.downloadTitle.length > 0 ? this.downloadTitle : '漫画')
+                .fontSize(Type.subtitleM)
+                .fontWeight(Type.subtitleMWeight)
+                .fontColor(Theme.text1(this.isDark))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('正在下载中，请稍候…')
+                .fontSize(Type.bodyS)
+                .fontColor(Theme.text3(this.isDark))
+                .margin({ top: Gap.xs })
+              Progress({ value: this.downloadProgress * 100, total: 100, type: ProgressType.Linear })
+                .width('100%')
+                .height(4)
+                .margin({ top: Gap.md })
+                .color(Theme.brandOf(this.isDark))
+            }
+            .width('100%')
+            .padding(Dim.pagePadding)
+            .backgroundColor(Theme.cardColor(this.isDark))
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
+            .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
+          }
           SectionTitle({ title: '下载位置' })
           Column() {
             Text('默认下载目录')

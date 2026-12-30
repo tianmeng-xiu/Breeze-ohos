@@ -37,6 +37,9 @@ export class ComicDownloadService {
   /** 下载到 filesDir/Downloads/<漫画名>/，避免需要额外存储权限。 */
   static async downloadComic(ctx: common.UIAbilityContext, sourceId: string, title: string,
     chapters: ChapterInfo[], onProgress: (p: DownloadProgress) => void): Promise<string> {
+    AppStorage.setOrCreate<string>('downloadStatus', 'downloading');
+    AppStorage.setOrCreate<string>('downloadTitle', title);
+    AppStorage.setOrCreate<number>('downloadProgress', 0);
     const source = SourceManager.getInstance().get(sourceId);
     if (source === null) {
       throw new Error('图源不可用');
@@ -68,6 +71,7 @@ export class ComicDownloadService {
           await fs.close(file);
         }
         completed++;
+        AppStorage.setOrCreate<number>('downloadProgress', (i + 1) / (ordered.length > 0 ? ordered.length : 1));
         onProgress({ chapter: i + 1, chapters: ordered.length, page: j + 1, pages: pages.length, file: fileName });
       }
     }
@@ -80,6 +84,8 @@ export class ComicDownloadService {
     } finally {
       await fs.close(mf);
     }
+    AppStorage.setOrCreate<string>('downloadStatus', '');
+    AppStorage.setOrCreate<number>('downloadProgress', 1);
     return root;
   }
 }
