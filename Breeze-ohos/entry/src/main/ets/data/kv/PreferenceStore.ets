@@ -185,6 +185,8 @@ export class PrefKeys {
    * 缺省一律按 false 处理（见 SourceManager 的缺省口径注释）—— 取不到键 = 未启用。
    */
   static readonly SOURCE_ENABLED_PREFIX: string = 'sourceEnabled:';
+  /** 公共下载目录(系统 picker 选定):冷启动回读自此键,见 data/download/ComicDownloadService。 */
+  static readonly PUBLIC_DOWNLOAD_ROOT: string = 'public_download_root';
 
   /** Cookie 键全名：前缀只有 COOKIE_PREFIX 一处字面量，别处再拼一次迟早漂。 */
   static cookieKey(host: string): string {
