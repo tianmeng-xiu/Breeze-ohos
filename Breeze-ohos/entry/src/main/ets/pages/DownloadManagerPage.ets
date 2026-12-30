@@ -180,6 +180,8 @@ struct DownloadManagerPage {
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: Dim.contentBottomReserve })
         }
         .width('100%')
+        .justifyContent(FlexAlign.Start)
+        .alignItems(HorizontalAlign.Start)
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)
