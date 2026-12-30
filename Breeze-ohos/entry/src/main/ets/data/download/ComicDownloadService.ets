@@ -1,0 +1,85 @@
+/**
+ * 章节下载与导出。
+ *
+ * 下载顺序由源返回的 index 决定，页文件使用固定宽度编号，避免文件管理器按字典序
+ * 把第 10 页排到第 2 页前面。每一页都经过 ImageCache，因此插件的 Cookie、Referer
+ * 和反混淆逻辑与在线阅读保持一致。
+ */
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
+import { ChapterInfo, PageImage } from '../model/Models';
+import { SourceManager } from '../source/SourceManager';
+import { ImageCache } from '../image/ImageCache';
+
+export interface DownloadProgress {
+  chapter: number;
+  chapters: number;
+  page: number;
+  pages: number;
+  file: string;
+}
+
+export class ComicDownloadService {
+  /** 下载到 filesDir/downloads/<漫画名>/，避免需要额外存储权限。 */
+  static async downloadComic(ctx: common.UIAbilityContext, sourceId: string, title: string,
+    chapters: ChapterInfo[], onProgress: (p: DownloadProgress) => void): Promise<string> {
+    const source = SourceManager.getInstance().get(sourceId);
+    if (source === null) {
+      throw new Error('图源不可用');
+    }
+    const ordered: ChapterInfo[] = chapters.slice().sort((a: ChapterInfo, b: ChapterInfo) => {
+      return a.index - b.index;
+    });
+    const root: string = ctx.filesDir + '/downloads/' + this.safeName(title);
+    fs.mkdirSync(root, true);
+    let completed: number = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      const chapter: ChapterInfo = ordered[i];
+      const pages: PageImage[] = (await source.fetchPages(chapter.id)).slice().sort((a: PageImage, b: PageImage) => {
+        return a.index - b.index;
+      });
+      const chapterDir: string = root + '/' + this.number(i + 1) + '_' + this.safeName(chapter.title);
+      fs.mkdirSync(chapterDir, true);
+      for (let j = 0; j < pages.length; j++) {
+        const page: PageImage = pages[j];
+        const map: image.PixelMap = await ImageCache.getInstance().loadPage(page.url, sourceId, chapter.id, page.ext);
+        const packer: ESObject = image.createImagePacker() as ESObject;
+        const options: ESObject = { format: 'image/jpeg', quality: 92 };
+        const bytes: ArrayBuffer = await packer.packToData(map, options) as ArrayBuffer;
+        const fileName: string = chapterDir + '/' + this.number(j + 1) + '.jpg';
+        const file: fs.File = await fs.open(fileName, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        try {
+          await fs.write(file.fd, bytes);
+        } finally {
+          await fs.close(file);
+        }
+        completed++;
+        onProgress({ chapter: i + 1, chapters: ordered.length, page: j + 1, pages: pages.length, file: fileName });
+      }
+    }
+    const manifest: string = root + '/manifest.json';
+    const mf: fs.File = await fs.open(manifest, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      const text: string = JSON.stringify({ title: title, chapters: ordered.length, files: completed,
+        ordering: 'chapter.index asc, page.index asc' });
+      await fs.write(mf.fd, text);
+    } finally {
+      await fs.close(mf);
+    }
+    return root;
+  }
+
+  private static number(value: number): string {
+    return value < 10 ? '000' + value : (value < 100 ? '00' + value : (value < 1000 ? '0' + value : '' + value));
+  }
+
+  private static safeName(value: string): string {
+    let out: string = value.trim();
+    if (out.length === 0) {
+      out = 'comic';
+    }
+    out = out.replace(/[\\/:*?"<>|]/g, '_');
+    return out.length > 64 ? out.slice(0, 64) : out;
+  }
+}

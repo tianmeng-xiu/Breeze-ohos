@@ -21,6 +21,7 @@
  * 依据系统 Kit：@kit.ArkUI（router）、@kit.ImageKit（封面 PixelMap）。
  */
 import { promptAction, router } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { BreezeTopBar } from '../view/common/BreezeTopBar';
 import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
@@ -42,6 +43,7 @@ import { ImageCache } from '../data/image/ImageCache';
 import { MangaSummary, ChapterInfo, ReadProgress } from '../data/model/Models';
 import { TextConvert } from '../util/TextConvert';
 import { errBriefForScreen, errLog, errTextOf } from '../util/ErrText';
+import { ComicDownloadService, DownloadProgress } from '../data/download/ComicDownloadService';
 
 /** 章节区一次显示多少条（其余靠「展开全部」）。 */
 const CHAPTER_PREVIEW: number = 20;
@@ -303,6 +305,8 @@ struct DetailPage {
   @State chapterError: string = '';
   /** 动作进行中标记（防连点重复提交） */
   @State busy: string = '';
+  @State downloadText: string = '下载全部';
+  @State downloadProgress: number = 0;
 
   aboutToDisappear(): void {
     // scan-fix(L1)：先关存活闸并抬世代，在途 loadCover 的迟到回包从此不进持有账本
@@ -601,6 +605,35 @@ struct DetailPage {
       return;
     }
     this.openReader(t);
+  }
+
+  /** 按章节顺序导出到应用文件目录，文件名使用四位页码，系统文件管理器也能保持漫画顺序。 */
+  private async onDownload(): Promise<void> {
+    if (this.busy.length > 0 || this.chapters.length === 0 || this.manga === null) {
+      return;
+    }
+    this.busy = 'download';
+    this.downloadProgress = 0;
+    this.downloadText = '准备下载…';
+    try {
+      const root: string = await ComicDownloadService.downloadComic(
+        getContext(this) as common.UIAbilityContext,
+        this.sourceId,
+        this.title,
+        this.chapters,
+        (p: DownloadProgress): void => {
+          const total: number = p.chapters > 0 ? p.chapters : 1;
+          this.downloadProgress = (p.chapter - 1 + (p.pages > 0 ? p.page / p.pages : 1)) / total;
+          this.downloadText = '下载中 ' + p.chapter + '/' + p.chapters + ' · ' + p.page + '/' + p.pages;
+        });
+      this.downloadText = '已下载 · ' + root;
+      this.toast('下载完成，文件已按章节与页码排序');
+    } catch (e) {
+      this.downloadText = '下载失败，点击重试';
+      this.toast('下载失败：' + errBriefForScreen(errTextOf(e), '请检查网络后重试'));
+    } finally {
+      this.busy = '';
+    }
   }
 
   /**
@@ -1001,9 +1034,26 @@ struct DetailPage {
                   this.onRead();
                 }
               })
+              ActionBtn({
+                label: this.busy === 'download' ? '下载中' : '下载',
+                sub: this.busy === 'download' ? this.downloadText : (this.downloadText === '下载全部' ? '离线保存全部章节' : this.downloadText),
+                usable: this.hasChapters() && this.busy.length === 0,
+                primary: false,
+                onGo: (): void => {
+                  this.onDownload();
+                }
+              })
             }
             .width('100%')
             .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16 })
+
+            if (this.busy === 'download' || this.downloadProgress > 0) {
+              Progress({ value: this.downloadProgress * 100, total: 100, type: ProgressType.Linear })
+                .width('100%')
+                .height(4)
+                .margin({ left: Dim.pagePadding, right: Dim.pagePadding, top: 8 })
+                .color(Theme.brandOf(this.isDark))
+            }
 
             Row({ space: 10 }) {
               ActionBtn({
