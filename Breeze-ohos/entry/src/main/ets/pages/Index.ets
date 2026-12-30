@@ -27,6 +27,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
 import { promptAction, display, router } from '@kit.ArkUI';
+import { connection, http } from '@kit.NetworkKit';
 import { SearchEntryParams } from '../view/search/SearchEntryParams';
 import { ImageCache } from '../data/image/ImageCache';
 import { ReaderDiag } from '../view/reader/ReaderView';
@@ -110,6 +111,10 @@ class DiagReport {
   cacheAudit: string = '';
   /** 27 jmDeobf（真机反馈 2026-12-24）：反混淆裁决环原文（每页 intent/num/before/after/裁决）。 */
   jmDeobf: string = '';
+  /** 28 vpnNet（VPN 重开定位）：默认网能力读数（nets 数 / 默认 netId / 是否 VPN 网 / validated / 带宽）。 */
+  vpnNet: string = '';
+  /** 29 vpnArk（VPN 重开定位）：ArkTS 系统栈双探针原文（域名+TLS 基线 / IP 直连免 DNS 免 TLS）。 */
+  vpnArk: string = '';
   storageRoot: string = '';
   verdict: string = '';
   items: DiagItem[] = [];
@@ -253,6 +258,8 @@ struct Index {
   private diagIndex: string = '';
   private diagDownload: string = '';
   private diagUnload: string = '';
+  private diagVpnNet: string = '';
+  private diagVpnArk: string = '';
   /** §12.5 取证：diagnostics.storageRoot 原文（§3，复制 JSON 直接可见）。 */
   private diagStorageRoot: string = '';
   /** exports 反射探针的完整原文（屏幕行截 240，复制 JSON 里放全量）。 */
@@ -401,6 +408,62 @@ struct Index {
     return dec.decodeToString(u8);
   }
 
+  /**
+   * VPN 重开定位探针（纯观测，不参与 verdict）：28 vpnNet + 29 vpnArk。
+   * 28 = 系统网络态读数：默认网能力缺 NET_CAPABILITY_NOT_VPN(15) ⇒ 当前默认网是 VPN 网。
+   * 29 = ArkTS 系统栈双探针：域名+TLS 基线 vs IP 直连（免 DNS 免 TLS,隔离 TCP 路由层）；
+   *      错误码原文保留,供区分 DNS / connect / TLS 三层失败。
+   */
+  private async runVpnDiag(pushFixed: (idx: number, name: string, status: string, detail: string,
+    maxLen?: number) => void): Promise<void> {
+    try {
+      const nets: connection.NetHandle[] = connection.getAllNetsSync();
+      const def: connection.NetHandle = connection.getDefaultNetSync();
+      const caps: connection.NetCapabilities = connection.getNetCapabilitiesSync(def);
+      const capArr: Array<connection.NetCap> = caps.networkCap ?? [];
+      const isVpn: boolean = !capArr.includes(connection.NetCap.NET_CAPABILITY_NOT_VPN);
+      const validated: boolean = capArr.includes(connection.NetCap.NET_CAPABILITY_VALIDATED);
+      const d: string = 'nets=' + nets.length + ' defNetId=' + def.netId
+        + ' vpn=' + (isVpn ? 1 : 0) + ' validated=' + (validated ? 1 : 0)
+        + ' up=' + (caps.linkUpBandwidthKbps ?? -1) + ' down=' + (caps.linkDownBandwidthKbps ?? -1);
+      this.diagVpnNet = d;
+      pushFixed(28, 'vpnNet', 'INFO', d, 240);
+    } catch (e) {
+      this.diagVpnNet = 'probe failed: ' + em(e as Object);
+      pushFixed(28, 'vpnNet', 'INFO', this.diagVpnNet, 240);
+    }
+    const probeOne = async (url: string): Promise<string> => {
+      const req: http.HttpRequest = http.createHttp();
+      try {
+        const opts: http.HttpRequestOptions = {
+          method: http.RequestMethod.GET,
+          connectTimeout: 5000,
+          readTimeout: 8000
+        };
+        const res: http.HttpResponse = await req.request(url, opts);
+        return 'ok=' + res.responseCode;
+      } catch (e) {
+        const be = e as BusinessError;
+        return 'ERR' + be.code + ':' + cut(be.message ? be.message : String(e), 60);
+      } finally {
+        req.destroy();
+      }
+    };
+    let a: string = '(pending)';
+    let b: string = '(pending)';
+    try {
+      const rs: string[] = await Promise.all([probeOne('https://www.baidu.com/'), probeOne('http://223.5.5.5/')]);
+      a = rs[0];
+      b = rs[1];
+    } catch (e) {
+      a = 'throw: ' + em(e as Object);
+    }
+    const d2: string = 'https-baidu=' + a + ' | http-iplit-223.5.5.5=' + b;
+    this.diagVpnArk = d2;
+    const st: string = (a.startsWith('ok') && b.startsWith('ok')) ? 'PASS' : 'FAIL';
+    pushFixed(29, 'vpnArk', st, d2, 320);
+  }
+
   /** ABI §4 的 7 项判据，逐项独立 try/catch；push 即整组替换 @State 触发重绘。 */
   private async runDiag(): Promise<void> {
     if (this.diagRunning) {
@@ -412,6 +475,8 @@ struct Index {
     this.diagIndex = '';
     this.diagDownload = '';
     this.diagUnload = '';
+    this.diagVpnNet = '';
+    this.diagVpnArk = '';
     this.diagStorageRoot = '';
     this.diagFileChain = '';
     this.diagJail = '';
@@ -460,6 +525,9 @@ struct Index {
       lines.push(new DiagLine(0, 'exports', 'INFO', cut(this.diagExports, 240)));
     }
     this.diagLines = lines.slice();
+
+    // ---- 0c. VPN 重开定位（纯观测，不参与 verdict）：28 vpnNet + 29 vpnArk,并行跑不阻塞后续证据链。
+    this.runVpnDiag(pushFixed);
 
     // ---- 0b. surface（C3 底栏形态取证，不参与 verdict）：s5e 真机「底栏未悬浮」的根因是
     //      没有任何地方显示「材质探测 false 但悬浮 true」这种组合，只能靠截图猜。
@@ -1335,6 +1403,8 @@ struct Index {
     report.builtinSources = this.diagBuiltIn;
     report.cacheAudit = this.diagCache;
     report.jmDeobf = this.diagDeobf;
+    report.vpnNet = this.diagVpnNet;
+    report.vpnArk = this.diagVpnArk;
     report.storageRoot = this.diagStorageRoot;
     report.verdict = verdict;
     report.items = items;
