@@ -1,0 +1,139 @@
+/** 下载管理：展示应用私有下载目录与已保存的漫画包。 */
+import { promptAction, router } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { BreezeTopBar } from '../view/common/BreezeTopBar';
+import { Theme, Dim, Type, Gap, Rad } from '../view/common/Theme';
+import { SectionTitle } from '../view/common/SettingsKit';
+
+@Entry
+@Component
+struct DownloadManagerPage {
+  @StorageProp('isDark') isDark: boolean = false;
+  @State root: string = '';
+  @State packages: string[] = [];
+  @State loading: boolean = true;
+  @State error: string = '';
+
+  aboutToAppear(): void {
+    this.load();
+  }
+
+  async load(): Promise<void> {
+    this.loading = true;
+    this.error = '';
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      this.root = ctx.filesDir + '/downloads';
+      fs.mkdirSync(this.root, true);
+      this.packages = await fs.listFile(this.root);
+    } catch (e) {
+      this.error = '读取下载目录失败';
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private toast(message: string): void {
+    promptAction.showToast({ message: message, duration: 1800 });
+  }
+
+  build() {
+    Column() {
+      BreezeTopBar({
+        title: '下载管理',
+        showBack: true,
+        flatBackground: true,
+        onBack: (): void => { router.back(); }
+      })
+      Scroll() {
+        Column() {
+          SectionTitle({ title: '下载位置' })
+          Column() {
+            Text('默认下载目录')
+              .fontSize(Type.subtitleM)
+              .fontWeight(Type.subtitleMWeight)
+              .fontColor(Theme.text1(this.isDark))
+            Text(this.root.length > 0 ? this.root : '正在读取…')
+              .fontSize(Type.bodyS)
+              .fontColor(Theme.text3(this.isDark))
+              .margin({ top: Gap.xs })
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .width('100%')
+          .padding(Dim.pagePadding)
+          .backgroundColor(Theme.cardColor(this.isDark))
+          .borderRadius(Rad.card)
+          .borderWidth(0.5)
+          .borderColor(Theme.strokeCard(this.isDark))
+          .shadow({ radius: Gap.md, color: Theme.shadowCard(this.isDark), offsetY: 2, offsetX: 0 })
+          .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
+
+          SectionTitle({ title: '已下载漫画' })
+          if (this.loading) {
+            Text('正在读取下载记录…')
+              .fontSize(Type.bodyM)
+              .fontColor(Theme.text3(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .padding({ top: 32, bottom: 32 })
+          } else if (this.error.length > 0) {
+            Text(this.error + '，点击重试')
+              .fontSize(Type.bodyM)
+              .fontColor(Theme.brandOf(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .padding({ top: 32, bottom: 32 })
+              .onClick(() => { this.load(); })
+          } else if (this.packages.length === 0) {
+            Text('还没有下载漫画')
+              .fontSize(Type.bodyM)
+              .fontColor(Theme.text3(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .padding({ top: 32, bottom: 32 })
+          } else {
+            Column() {
+              ForEach(this.packages, (name: string) => {
+                Row() {
+                  Column() {
+                    Text(name)
+                      .fontSize(Type.subtitleM)
+                      .fontColor(Theme.text1(this.isDark))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text('章节目录 · 页码已按漫画顺序编号')
+                      .fontSize(Type.bodyS)
+                      .fontColor(Theme.text3(this.isDark))
+                      .margin({ top: Gap.xs })
+                  }
+                  .layoutWeight(1)
+                }
+                .width('100%')
+                .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: Gap.md, bottom: Gap.md })
+              }, (name: string) => name)
+            }
+            .backgroundColor(Theme.cardColor(this.isDark))
+            .borderRadius(Rad.card)
+            .borderWidth(0.5)
+            .borderColor(Theme.strokeCard(this.isDark))
+            .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
+          }
+          Text('下载文件保存在应用私有目录中，漫画详情页的“下载”按钮会自动创建章节文件夹和 manifest.json。')
+            .fontSize(Type.bodyS)
+            .fontColor(Theme.text3(this.isDark))
+            .lineHeight(19)
+            .width('100%')
+            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 16, bottom: Dim.contentBottomReserve })
+        }
+        .width('100%')
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Theme.background(this.isDark))
+  }
+}
