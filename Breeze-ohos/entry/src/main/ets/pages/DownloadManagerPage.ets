@@ -78,6 +78,7 @@ struct DownloadManagerPage {
                 .color(Theme.brandOf(this.isDark))
             }
             .width('100%')
+            .alignItems(HorizontalAlign.Start)
             .padding(Dim.pagePadding)
             .backgroundColor(Theme.cardColor(this.isDark))
             .borderRadius(Rad.card)
@@ -92,10 +93,14 @@ struct DownloadManagerPage {
               .fontSize(Type.subtitleM)
               .fontWeight(Type.subtitleMWeight)
               .fontColor(Theme.text1(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Start)
             Text(this.root.length > 0 ? this.root : '正在读取…')
               .fontSize(Type.bodyS)
               .fontColor(Theme.text3(this.isDark))
               .margin({ top: Gap.xs })
+              .width('100%')
+              .textAlign(TextAlign.Start)
               .maxLines(3)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
@@ -114,23 +119,32 @@ struct DownloadManagerPage {
               .fontSize(Type.bodyM)
               .fontColor(Theme.text3(this.isDark))
               .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: 32, bottom: 32 })
+              .textAlign(TextAlign.Start)
+              .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 20, bottom: 20 })
           } else if (this.error.length > 0) {
             Text(this.error + '，点击重试')
               .fontSize(Type.bodyM)
               .fontColor(Theme.brandOf(this.isDark))
               .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: 32, bottom: 32 })
+              .textAlign(TextAlign.Start)
+              .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 20, bottom: 20 })
               .onClick(() => { this.load(); })
           } else if (this.packages.length === 0) {
-            Text('还没有下载漫画')
-              .fontSize(Type.bodyM)
-              .fontColor(Theme.text3(this.isDark))
-              .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: 32, bottom: 32 })
+            Column() {
+              Text('还没有下载漫画')
+                .fontSize(Type.bodyM)
+                .fontColor(Theme.text2(this.isDark))
+                .width('100%')
+                .textAlign(TextAlign.Start)
+              Text('从漫画详情页点击“下载”，完成后会出现在这里。')
+                .fontSize(Type.bodyS)
+                .fontColor(Theme.text3(this.isDark))
+                .width('100%')
+                .textAlign(TextAlign.Start)
+                .margin({ top: Gap.xs })
+            }
+            .width('100%')
+            .padding({ left: Dim.pagePadding, right: Dim.pagePadding, top: 18, bottom: 18 })
           } else {
             Column() {
               ForEach(this.packages, (name: string) => {
@@ -158,7 +172,7 @@ struct DownloadManagerPage {
             .borderColor(Theme.strokeCard(this.isDark))
             .margin({ left: Dim.pagePadding, right: Dim.pagePadding })
           }
-          Text('下载文件保存在应用私有目录中，漫画详情页的“下载”按钮会自动创建章节文件夹和 manifest.json。')
+          Text('下载文件保存在“我的手机 / Downloads / 应用文件夹”中，漫画详情页的“下载”按钮会自动创建章节文件夹和 manifest.json。')
             .fontSize(Type.bodyS)
             .fontColor(Theme.text3(this.isDark))
             .lineHeight(19)
@@ -172,6 +186,7 @@ struct DownloadManagerPage {
     }
     .width('100%')
     .height('100%')
+    .alignItems(HorizontalAlign.Start)
     .backgroundColor(Theme.background(this.isDark))
   }
 }
