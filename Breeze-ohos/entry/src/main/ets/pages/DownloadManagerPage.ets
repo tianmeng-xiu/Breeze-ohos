@@ -13,6 +13,7 @@ struct DownloadManagerPage {
   @StorageProp('downloadStatus') downloadStatus: string = '';
   @StorageProp('downloadTitle') downloadTitle: string = '';
   @StorageProp('downloadProgress') downloadProgress: number = 0;
+  @StorageProp('publicDownloadRoot') publicDownloadRoot: string = '';
   @State root: string = '';
   @State packages: string[] = [];
   @State loading: boolean = true;
@@ -27,10 +28,14 @@ struct DownloadManagerPage {
     this.error = '';
     try {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-      this.root = ctx.filesDir + '/Downloads';
-      fs.mkdirSync(this.root, true);
-      // 目录读取失败不应把整个管理页变成错误页，按空目录展示即可。
-      this.packages = fs.listFileSync(this.root);
+      if (this.publicDownloadRoot.length === 0) {
+        this.root = '我的手机 / Downloads / Breeze';
+        this.packages = [];
+      } else {
+        this.root = this.publicDownloadRoot;
+        // 目录读取失败不应把整个管理页变成错误页，按空目录展示即可。
+        this.packages = fs.listFileSync(this.root);
+      }
     } catch (e) {
       this.packages = [];
       this.error = '';

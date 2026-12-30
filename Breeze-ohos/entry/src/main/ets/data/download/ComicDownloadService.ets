@@ -6,7 +6,7 @@
  * 和反混淆逻辑与在线阅读保持一致。
  */
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
+import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { ChapterInfo, PageImage } from '../model/Models';
 import { SourceManager } from '../source/SourceManager';
@@ -33,6 +33,26 @@ function safeFileName(value: string): string {
   return out.length > 64 ? out.slice(0, 64) : out;
 }
 
+async function publicDownloadRoot(ctx: common.UIAbilityContext): Promise<string> {
+  const saved: string = AppStorage.get<string>('publicDownloadRoot') ?? '';
+  if (saved.length > 0) {
+    return saved;
+  }
+  const viewPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+  const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+  options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+  const result: string[] = await viewPicker.save(options);
+  if (result.length === 0 || result[0].length === 0) {
+    throw new Error('用户下载目录不可用');
+  }
+  const path: string = new fileUri.FileUri(result[0]).path;
+  if (path.length === 0) {
+    throw new Error('无法解析用户下载目录');
+  }
+  AppStorage.setOrCreate<string>('publicDownloadRoot', path);
+  return path;
+}
+
 export class ComicDownloadService {
   /** 下载到 filesDir/Downloads/<漫画名>/，避免需要额外存储权限。 */
   static async downloadComic(ctx: common.UIAbilityContext, sourceId: string, title: string,
@@ -47,7 +67,8 @@ export class ComicDownloadService {
     const ordered: ChapterInfo[] = chapters.slice().sort((a: ChapterInfo, b: ChapterInfo) => {
       return a.index - b.index;
     });
-    const root: string = ctx.filesDir + '/Downloads/' + safeFileName(title);
+    const publicRoot: string = await publicDownloadRoot(ctx);
+    const root: string = publicRoot + '/' + safeFileName(title);
     fs.mkdirSync(root, true);
     let completed: number = 0;
     for (let i = 0; i < ordered.length; i++) {
@@ -88,4 +109,5 @@ export class ComicDownloadService {
     AppStorage.setOrCreate<number>('downloadProgress', 1);
     return root;
   }
+
 }
