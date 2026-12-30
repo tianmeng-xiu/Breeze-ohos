@@ -717,7 +717,13 @@ async fn ensure_http_target_allowed(url: &str) -> AnyResult<()> {
         .with_context(|| crate::tr!("failed-to-parse-domain", host = host))?;
     for socket in resolved {
         if is_private_or_local_ip(socket.ip()) {
-            return Err(anyhow!(crate::tr!("blocked-intranet-request", host = host)));
+            // patch(breeze-ohos): 把命中的解析 IP 附在消息里，诊断页可直接
+            // 看到代理实际下发的 fake-IP 段，便于核对放行清单。
+            return Err(anyhow!(
+                "{} (ip={})",
+                crate::tr!("blocked-intranet-request", host = host),
+                socket.ip()
+            ));
         }
     }
 
@@ -735,15 +741,23 @@ fn is_private_or_local_ipv4(ip: Ipv4Addr) -> bool {
     // patch(breeze-ohos): 不用 Ipv4Addr::is_private()——它按 Rust std 口径把
     // 198.18.0.0/15（Clash 类 VPN 的 fake-IP 段）和 100.64.0.0/10（CGNAT，
     // 也常被代理网关用作 fake-IP）都算私有，导致「开 VPN 后域名解析出的
-    // fake-IP 被当内网拦掉」。这里收窄为只拦真正的本机/内网/链路本地段，
-    // 放行上述两个保留段：它们不是用户 LAN，不构成 SSRF 面。
-    let [a, b, ..] = ip.octets();
+    // fake-IP 被当内网拦掉」。这里收窄为只拦真正的本机/内网/链路本地段。
+    // s142 真机复测：fake-IP 还落在文档/保留段（192.0.0/24、TEST-NET 系、
+    // 198.18/15、100.64/10、240/4）——这些段公网上没有真实主机，放行不开
+    // SSRF 面；169.254/16（含 169.254.169.254 元数据）仍拦。
+    let [a, b, c, ..] = ip.octets();
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_link_local()
         || a == 10
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19)) // 198.18.0.0/15
+        || (a == 100 && (64..=127).contains(&b)) // 100.64.0.0/10
+        || (a == 192 && b == 0) // 192.0.0.0/24 + 192.0.2.0/24
+        || (a == 198 && b == 51 && c == 100) // 198.51.100.0/24
+        || (a == 203 && b == 0 && c == 113) // 203.0.113.0/24
+        || a >= 240 // 240.0.0.0/4 保留段
 }
 
 fn is_private_or_local_ipv6(ip: Ipv6Addr) -> bool {
