@@ -132,16 +132,32 @@ export class SliderChallenge {
 
 function em(e: Object): string {
   if (e instanceof Error) {
-    return (e as Error).message;
+    return engineErrMessage((e as Error).message);
   }
   if (typeof e === 'string') {
-    return e as string;
+    return engineErrMessage(e as string);
   }
   try {
     return JSON.stringify(e);
   } catch (x) {
     return 'unknown error';
   }
+}
+
+/**
+ * 引擎错误串剥壳：Rust 侧 envelope()（breeze_qjs_ohos/src/engine.rs）把 JS 异常拼成
+ * `消息 | 堆栈 | bundle:… fn:… source:…` 一整串。堆栈恒含 "Error:"/" at "，直接上屏会被
+ * PluginLoginPage 的 looksTechnical 判脏 → 一律落兜底句「登录失败，请检查账号或密码后重试」，
+ * 服务器真实消息（如禁漫 401 的「无效的用户名和/或密码!」）永远到不了用户眼前，
+ * 网络/风控错误也全被误报成「密码错」。这里只取第一个 " | " 前的原始消息；
+ * 首段本身若仍含技术形态，分档器/looksTechnical 会照常兜底，不削弱任何判据。
+ */
+function engineErrMessage(s: string): string {
+  const i: number = s.indexOf(' | ');
+  if (i <= 0) {
+    return s;
+  }
+  return s.substring(0, i).trim();
 }
 
 /** 上游 json 取值：字符串才用，且 trim（登录侧插件经常回带空白）。 */
